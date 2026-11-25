@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -472,9 +471,17 @@ func teaAPI(repoPath string, gr *giteaRepo, method, path string, out interface{}
 	res := runForgeCommand(repoPath, teaBin, args...)
 	if res.Err != nil {
 		if looksLikeNotFound(res) {
-			return errGiteaAPIUnavailable(path, res)
+			return &errGiteaNotFound{path: path, detail: res.Message()}
 		}
 		return fmt.Errorf("tea api %s failed: %s", path, res.Message())
+	}
+	// tea api exits 0 on an HTTP error and prints the error body, which would
+	// otherwise decode into an empty result.
+	if msg := giteaAPIErrorMessage(res.Stdout); msg != "" {
+		if isNotFoundMessage(msg) {
+			return &errGiteaNotFound{path: path, detail: msg}
+		}
+		return fmt.Errorf("tea api %s failed: %s", path, msg)
 	}
 	if out == nil {
 		return nil
@@ -489,40 +496,53 @@ func teaAPI(repoPath string, gr *giteaRepo, method, path string, out interface{}
 	return nil
 }
 
-// errGiteaNoActions marks an instance that does not expose the Actions API.
-type errGiteaNoActions struct {
+// giteaAPIErrorMessage returns the message of a Gitea API error body, or ""
+// for anything else. An error body holds only message, url and errors.
+func giteaAPIErrorMessage(body string) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(body), &fields) != nil {
+		return ""
+	}
+	for key := range fields {
+		if key != "message" && key != "url" && key != "errors" {
+			return ""
+		}
+	}
+	var msg string
+	if json.Unmarshal(fields["message"], &msg) != nil {
+		return ""
+	}
+	return msg
+}
+
+// isNotFoundMessage recognises the wordings of Gitea's 404 bodies.
+func isNotFoundMessage(msg string) bool {
+	m := strings.ToLower(msg)
+	for _, s := range []string{"not found", "does not exist", "couldn't be found"} {
+		if strings.Contains(m, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// errGiteaNotFound marks a 404 from the API.
+type errGiteaNotFound struct {
 	path   string
 	detail string
 }
 
-func (e *errGiteaNoActions) Error() string {
-	return fmt.Sprintf("Gitea Actions is not available on this instance (%s): %s", e.path, e.detail)
-}
-
-// errGiteaAPIUnavailable turns a 404 into the not-supported signal callers use
-// to report "no Actions here" instead of an empty pipeline.
-func errGiteaAPIUnavailable(path string, res cliResult) error {
-	return &errGiteaNoActions{path: path, detail: res.Message()}
+func (e *errGiteaNotFound) Error() string {
+	return fmt.Sprintf("not found on the Gitea instance (%s): %s", e.path, e.detail)
 }
 
 // --- Gitea Actions ----------------------------------------------------------
 
-// giteaActionRun mirrors the fields of Gitea's ActionWorkflowRun that we use.
-// Field names match the Gitea API (as shipped in tea's SDK): the list response
-// is {"total_count":N,"workflow_runs":[...]}, and a run carries `status` only
-// — there is no separate `conclusion` as on GitHub.
+// giteaActionRun mirrors the fields of Gitea's ActionWorkflowRun that retry
+// uses; the list response is {"total_count":N,"workflow_runs":[...]}.
 type giteaActionRun struct {
-	ID           int64  `json:"id"`
-	HeadBranch   string `json:"head_branch"`
-	HeadSHA      string `json:"head_sha"`
-	Status       string `json:"status"`
-	DisplayTitle string `json:"display_title"`
-	RunNumber    int64  `json:"run_number"`
-	HTMLURL      string `json:"html_url"`
-	URL          string `json:"url"`
-	StartedAt    string `json:"run_started_at"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	ID         int64  `json:"id"`
+	HeadBranch string `json:"head_branch"`
 }
 
 // giteaActionRuns is the list response shape.
@@ -558,100 +578,6 @@ func latestGiteaRun(repoPath, branch string, gr *giteaRepo) (*giteaActionRun, er
 		return &run, nil
 	}
 	return nil, nil
-}
-
-// giteaRunStatus maps Gitea's Actions run states onto PipelineStatus. Gitea
-// uses waiting/blocked before a run starts and failure/cancelled at the end,
-// none of which match our vocabulary literally.
-func giteaRunStatus(status string) PipelineStatus {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "success":
-		return PipelineSuccess
-	case "failure", "failed", "error":
-		return PipelineFailed
-	case "running", "in_progress":
-		return PipelineRunning
-	case "waiting", "blocked", "queued", "pending":
-		return PipelinePending
-	case "cancelled", "canceled":
-		return PipelineCanceled
-	case "skipped":
-		return PipelineSkipped
-	default:
-		return PipelineStatus(strings.ToLower(strings.TrimSpace(status)))
-	}
-}
-
-// toPipeline converts a Gitea Actions run into the shared Pipeline shape.
-func (r *giteaActionRun) toPipeline(branch string) *Pipeline {
-	ref := r.HeadBranch
-	if ref == "" {
-		ref = branch
-	}
-	status := giteaRunStatus(r.Status)
-	webURL := r.HTMLURL
-	if webURL == "" {
-		webURL = r.URL
-	}
-	name := r.DisplayTitle
-	if name == "" {
-		name = fmt.Sprintf("run #%d", r.RunNumber)
-	}
-
-	p := &Pipeline{
-		ID:     r.ID,
-		Ref:    ref,
-		SHA:    r.HeadSHA,
-		Status: status,
-		WebURL: webURL,
-		Jobs:   []Job{{ID: r.ID, Name: name, Status: status, WebURL: webURL}},
-	}
-	for _, ts := range []string{r.StartedAt, r.CreatedAt} {
-		if t, err := time.Parse(time.RFC3339, ts); err == nil {
-			p.CreatedAt = t
-			break
-		}
-	}
-	if t, err := time.Parse(time.RFC3339, r.UpdatedAt); err == nil {
-		p.UpdatedAt = t
-	}
-	return p
-}
-
-// giteaPipelineStatus reports the Actions state of a branch on a Gitea remote.
-// A missing Actions API yields an explicit "not supported" detail rather than
-// an empty result that reads like "no pipelines".
-func giteaPipelineStatus(repoPath, branch string) (*PipelineInfo, error) {
-	info := &PipelineInfo{Branch: branch}
-
-	gr, err := resolveGiteaRepo(repoPath)
-	if err != nil {
-		info.Detail = err.Error()
-		return info, err
-	}
-
-	run, err := latestGiteaRun(repoPath, branch, gr)
-	if err != nil {
-		var noActions *errGiteaNoActions
-		if errors.As(err, &noActions) {
-			// A 404 here is either "Actions is off on this instance" or
-			// "your login cannot see this repo" — name both.
-			info.Detail = fmt.Sprintf(
-				"Gitea Actions not available for %s/%s on %s (Actions disabled, or the repository is not visible to your tea login)",
-				gr.Owner, gr.Name, gr.Host)
-			return info, nil
-		}
-		info.Detail = err.Error()
-		return info, err
-	}
-	if run == nil {
-		return info, nil
-	}
-
-	info.Pipeline = run.toPipeline(branch)
-	info.HasPipeline = true
-	info.Status = info.Pipeline.Status
-	return info, nil
 }
 
 // retryGiteaPipeline re-runs the latest Actions run for a branch.

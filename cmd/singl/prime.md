@@ -639,6 +639,12 @@ Provider is detected from the origin URL; for a self-hosted instance on a neutra
 pin it with `git config singularity.forge gitea` (or `SINGULARITY_FORGE=gitea`).
 `singl --json forge provider --repo <path>` reports whether the CLI is installed and logged
 in for that host, and prints the exact `tea logins add` command when it is not.
+On Gitea, `pipeline status` combines the commit statuses of the branch head (all triggers,
+including `pull_request` runs, plus external CI). The head is the one on the server, or
+`origin/<branch>` when the server no longer has the branch. `status` is `failed` if any
+job failed, errored or warned, else `pending` (queued and running alike) if any is
+unfinished, else `success`; skipped jobs are ignored unless all were skipped (`skipped`).
+`pipeline.jobs` has one entry per status context. No statuses means `has_pipeline: false`.
 <!-- /gitea-forge -->
 
 ## Orchestration rules
