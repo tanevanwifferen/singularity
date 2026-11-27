@@ -21,6 +21,7 @@ import (
 	"gitlab.com/tanevanwifferen1/singularity/internal/project"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 	"gitlab.com/tanevanwifferen1/singularity/internal/server"
+	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service/local"
 )
 
@@ -31,6 +32,9 @@ type beadsHarness struct {
 	// (other).
 	root, api, web, other string
 	queue                 *queue.Manager
+	// services builds the daemon's services again, over the same state.
+	services func(...local.Option) *service.Services
+	server   *server.Server
 }
 
 func newBeadsHarness(t *testing.T) *beadsHarness {
@@ -40,6 +44,8 @@ func newBeadsHarness(t *testing.T) *beadsHarness {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	// The workflow state files live here, and os/user ignores HOME.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
 	h := &beadsHarness{t: t, fake: beadstest.New(t), root: filepath.Join(tmp, "x")}
 	h.api, h.web = filepath.Join(h.root, "api"), filepath.Join(h.root, "web")
 	h.other = filepath.Join(tmp, "y", "other")
@@ -80,7 +86,12 @@ func newBeadsHarness(t *testing.T) *beadsHarness {
 		t.Fatal(err)
 	}
 	// No reconciler runs: a started flow stays pending.
-	srv.SetServices(local.New(srv.Engine(), loader, config.JiraConfig{}, h.queue, flow.NewManager(h.queue, store)))
+	flows := flow.NewManager(h.queue, store)
+	h.server = srv
+	h.services = func(opts ...local.Option) *service.Services {
+		return local.New(srv.Engine(), loader, config.JiraConfig{}, h.queue, flows, opts...)
+	}
+	srv.SetServices(h.services())
 
 	// Unix socket paths are limited to about 100 bytes.
 	sockDir, err := os.MkdirTemp("", "bd")

@@ -70,9 +70,9 @@ func (fw *FeatureWorkflow) CheckBranchAvailable() error {
 // existing branch cannot be ours, so ensureWorktree refuses it. The default
 // branch is never reattached, and a branch that only exists on origin is not
 // ours either; both fall through to ensureWorktree's refusal.
-func reattachWorktree(repoPath, worktreePath, branch, defaultBranch string) (worktreeResult, error) {
+func reattachWorktree(repoPath, worktreePath, branch, defaultBranch, base string) (worktreeResult, error) {
 	if branch == defaultBranchOrMain(defaultBranch) || !git.BranchExists(repoPath, branch) {
-		return ensureWorktree(repoPath, worktreePath, branch, defaultBranch)
+		return ensureWorktree(repoPath, worktreePath, branch, defaultBranch, base)
 	}
 	if worktrees, err := git.GetWorktrees(repoPath); err == nil {
 		for _, wt := range worktrees {

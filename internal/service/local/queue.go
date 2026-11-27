@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
@@ -18,6 +19,8 @@ import (
 type localQueueService struct {
 	mgr   *queue.Manager
 	beads *localBeadsService
+	// runs are the feature runs, whose worktrees take no plain task.
+	runs *featurerun.Registry
 }
 
 // Add submits a batch of task specs as one atomic unit.
@@ -27,6 +30,12 @@ func (s *localQueueService) Add(ctx context.Context, specs []service.TaskSpec) (
 	}
 	if s.mgr == nil {
 		return nil, service.ErrUnavailable
+	}
+	// Before any bead is claimed: one such task refuses the whole batch.
+	for _, spec := range specs {
+		if err := refuseRunDir(s.runs, spec.WorkDir); err != nil {
+			return nil, err
+		}
 	}
 	specs, claimed, err := s.claimBeads(ctx, specs)
 	if err != nil {

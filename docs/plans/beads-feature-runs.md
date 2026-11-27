@@ -1086,3 +1086,127 @@ bead), `internal/service/local/beads_graph.go`,
     bead, a bead with its own open `blocks` or `conditional-blocks`
     dependency, and bd refuses a claim when another actor holds the bead.
     Nothing else is checked.
+
+### M2: run record, `feature start/status/list/abandon`, claims, live scope
+
+Code: `internal/featurerun` (record, store, registry, the pure view),
+`internal/beads/claim.go` (what may be claimed; guarded claim and release),
+`internal/service/local/feature*.go`, `project_run_workflow.go`,
+`internal/project/workflow_base.go`, `internal/daemon/featureruns.go`,
+`cmd/singl/cmd_feature*.go`. Numbers go on from M1.
+
+**Claims**
+
+22. **A run claims only `open` beads.** §2.7 says "every open, unheld bead".
+    A bead that is `deferred`, `blocked`, `pinned`, `hooked`, in a custom
+    status, or `in_progress` with no assignee is not claimed
+    (`why: "status deferred"`). The sweep claims it when it is `open`. An open
+    bead with an assignee is claimed, and a release gives the assignee back.
+23. **bd records are not claimed** (this answers note 20): the types `gate`,
+    `molecule`, `message`, `agent`, `role`, `rig` and `merge-request` (the
+    last four are custom types, and `bd ready` leaves them out too), wisps
+    (`ephemeral`) and templates. The graph has a new warning for them,
+    `not_work`; a gate keeps `gate_open`.
+24. **Claim and release are compare-and-swap** (`bd update --if-status
+    --if-assignee`, exit 13). All runs and all `--bead` work act as
+    `singularity`, so A.9 does not keep them apart. A lost claim at start is
+    `CONFLICT`. The daemon also has one lock per beads database.
+25. **`prior` is stored before bd is asked, and stays when the claim fails**,
+    because bd may have written. A release writes only while bd shows the
+    bead `in_progress`, held by `singularity` or nobody, with this
+    `singl.run`. Other beads are listed in `left`.
+26. A release of a bead with no work removes `singl.run`, `singl.branch` and
+    `singl.state`. At abandon, a `done_on_branch` or `failed` bead keeps the
+    first two, gets `singl.state=abandoned`, loses the label
+    `singl:on-branch`, and gets the comment of §3.7. `singl.state` now has the
+    values `queued` and `abandoned` (note 9).
+
+**States**
+
+27. **`ready` means that the run holds the bead.** A bead with nothing to wait
+    for that the run does not hold (note 22 or 23, or a failed claim) is
+    `waiting`, with the new warning `not_claimed`, which gives the reason. The
+    same warning is on an unheld `waiting` or `blocked_by_run` bead. An ended
+    run shows the plain graph states plus the stored ones.
+28. **An epic target's `done_on_branch` is derived**, not stored (§2.4 lists
+    it as a stored state) and not written to bd. So a bead that joins takes it
+    back with no extra rule. A sub-epic in the scope has no such rule.
+29. Run state: a `closed` target gives `ready_to_land`, as a
+    `done_on_branch` one does. `waiting` also covers beads that the run cannot
+    claim. In M2, no flow stores a state, so `stopped` and the stored states
+    are tested through the record only.
+30. `progress.total` counts the beads that the run claimed or has a state for.
+    `done` are those of them that are closed or finished on the branch. This
+    gives the 8 of the §3.4 example at start. `counts` has `in_flow`,
+    `done_on_branch`, `failed` and `landed` only when they are not 0.
+31. **Live scope.** Only a bead with no stored state is released when it
+    leaves. `in_flow` and `failed` beads stay in the run. A `done_on_branch`
+    one gets the note `carried`, a `removed` log entry, and is listed in
+    `beads` after the others, with no layer. If it comes back, that is
+    `added`. A release that fails keeps the bead in the run; the next sweep
+    tries again.
+32. **A cycle, or a target that is gone, sets `run.scope_error`.** `status`
+    then exits `0` with empty `beads`, `layers` and `next`. Nothing is claimed
+    or released, and the run state does not change. `abandon` still works.
+33. `feature status` does the sweep for its run, so it can write to bd, and
+    its route is a POST. `feature list` runs no bd; it shows the records.
+
+**Start and abandon**
+
+34. **`--base local` always cuts from the local default branch** (§4 says
+    "when it is ahead of origin"; open question 2 says local). When local is
+    behind origin, a warning with code `base` says so. A repo with no local
+    default branch is `CONFLICT`, and no worktree is made. `workflows create`
+    has the flag too (`origin` is the default). The workflow stores it, so a
+    repo that `project update` adds starts the same way.
+35. **More refusals than §3.2** (`CONFLICT`): a target that another actor
+    holds, that note 22 or 23 excludes, or that is a decision; and a target
+    that has a live run.
+36. The default branch is the built-in `feat/{target}-{slug}`, with the slug
+    cut at 40 characters. `feature_runs` config is M4; runtime slots, env and
+    setup are M5, so `slot` is null and the record has no `land` field yet.
+37. **The undo of a failed start never touches a remote**: the branch was not
+    pushed, and an unreachable origin must not stop the undo. A run's workflow
+    is all repos or none. `git worktree add -b` creates the branch before it
+    refuses a path, so `ensureWorktree` now removes that orphan (for
+    `workflows create` too).
+38. **When an undo or an abandon cannot release a bead, the run stays**, with
+    `releasing` and `release_error`. The sweep then claims nothing for it.
+    `feature abandon` (again) finishes. A comment that fails is only a warning
+    that holds the comment's text.
+39. `abandon` answers `run`, `released`, `left`, `workflow_removed`,
+    `remove_command`, `workflow_error` and `warnings`. With
+    `--remove-workflow` the CLI asks before anything happens; "no" changes
+    nothing. The daemon removes the workflow only if it is in the run's
+    directory. If the removal fails, the run is abandoned and the exit is `1`.
+
+**Targets, JSON and plain work**
+
+40. Feature verbs take a target from the flags `--project` and `--repo` only:
+    no cwd, `SINGL_REPO` or `.singl.json` (against note 14, as §3 says).
+    `start` needs one. For `status` and `abandon` it is optional (the §3.4 and
+    §3.7 examples have none), and a wrong project is `BAD_REQUEST`.
+    `resolved_from` is `flag`. For `list` with no filter, it, `project` and
+    `beads_dir` are empty.
+41. JSON beyond the examples: `run` of `status` also has `project`,
+    `workflow_dir`, `base`, `scope_error` and `release_error`. Its beads are
+    graph beads plus `flow`, `commits`, `added_by` and `note`. `flows` is `[]`
+    until M3, and `live_flow` is `""`. The record also has `repos`,
+    `scope_error`, `releasing`, `release_error`, `progress`, `created_at` and
+    `ended_at`, and per bead `note` and `claim_error`.
+42. `beads graph` sets `run` when a live run has that target. Its states stay
+    those of bd, so the run's own beads are `blocked_by_run` there.
+43. **`--bead` is also refused for a bead that a live run holds, in any work
+    dir** (`CONFLICT`). §4 says that nothing changes outside runs, but this
+    bead is in a run: both claim as `singularity`, so bd would let the plain
+    flow take the bead and close it.
+44. The refusal text of open question 7 says that `feature flow` is not in
+    this version yet. M3 removes that.
+45. **Not guarded in M2:** `flow continue`, `flow retry-step` and `queue
+    retry` of old work whose directory is now a run's; `agents spawn`;
+    `workflows remove` of a run's branch. A `--bead` start that races a
+    `feature start` on the same bead is not locked out either.
+46. If `<state-dir>/runs` cannot be used, the feature verbs answer
+    `UNAVAILABLE`: a run kept in memory only would leave claims in bd after a
+    restart. If the daemon dies during a start, the record is there, and the
+    sweep finishes the claims.

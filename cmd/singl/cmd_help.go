@@ -73,6 +73,56 @@ warning on stderr. Every answer names the project and the beads directory it
 used (--json: project, beads_dir, resolved_from). install is about this host
 and needs no project: without --project or --repo the three are empty.
 `,
+	"feature": `Usage: singl feature <verb> [flags]
+
+A feature run binds one target bead (usually an epic) to one workflow: one
+branch with a worktree per repo. Its scope is the target and every bead the
+target needs, directly or transitively, as "beads graph" shows it. The run
+claims those beads: in_progress, assigned to singularity.
+
+This version has no "feature flow" and no "feature land": a run claims and
+tracks its beads, but it takes no flows yet.
+
+Verbs:
+  start    --target <bead> (--project <handle> | --repo <path>)
+           [--branch B] [--base-dir DIR] [--rules-file PATH] [--no-overlap]
+           Creates the workflow, cut from the LOCAL default branch of every
+           repo (default branch name: feat/<target>-<title>), and claims every
+           open bead of the scope that nobody holds. Not claimed, and listed
+           with the reason: decision beads, beads that another run or actor
+           holds, beads whose status is not open, and bd records that are no
+           work (gates, messages, molecules, wisps).
+           Refused with CONFLICT: a target that is closed, held or otherwise
+           not claimable, or has a run already; a branch that exists; a cycle;
+           with --no-overlap, any bead of the graph that another run holds.
+           A start that fails leaves nothing behind. When the undo itself
+           fails, the error names the run that is kept: abandon it.
+  status   --run <id>
+           The graph of the target with the run's own states, plus what to
+           look at next, the scope changes since the start and, per repo, how
+           many commits the default branch has that the run's branch lacks
+           (--json: run.default_moved). It also brings the claims up to date,
+           as the daemon does every 30 s: a bead that joins the scope is
+           claimed ("added since start"), one that leaves it is released.
+  list     [--project <handle> | --repo <path>] [--state s1,s2 ...]
+           The runs as last updated. States: active, waiting, stopped,
+           ready_to_land, landing, land_failed, landed, abandoned.
+  abandon  --run <id> [--remove-workflow]
+           Gives the claimed beads their prior status and assignee back and
+           ends the run. The branch and worktrees are kept, and the answer has
+           the command that removes them. --remove-workflow runs it: that
+           deletes the branch, locally and on origin, and uncommitted changes.
+           It asks first on a terminal. When a bead cannot be released, the
+           command fails and the run stays: run it again.
+
+While a run lives, "flow start" and "queue add" are refused (CONFLICT) with a
+--workdir inside its workflow, and --bead is refused for a bead it holds.
+
+start needs --project or --repo; status and abandon take them only as a check.
+No feature verb uses the cwd, SINGL_REPO or .singl.json. Every verb accepts
+--json (with project, beads_dir and resolved_from). Exit codes: 0 ok, 1
+error, 2 usage error.
+`,
 	"agents": `Usage: singl agents <verb> [flags]
 
 Verbs:
@@ -223,6 +273,8 @@ Every verb accepts --json. Exit codes: 0 ok, 1 error, 2 usage error.
 Verbs:
   list      --project <handle>                                   persisted workflows
   create    --project <handle> --branch <name> [--base-dir D]    one worktree per repo
+            [--base origin|local]   cut the branch from the fetched origin/<default> (default)
+                                    or from the local default branch
   remove    --project <handle> --branch <name>                   tear the workflow down
   discover  --project <handle>                                   (streaming)
 `,

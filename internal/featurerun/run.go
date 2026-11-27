@@ -1,0 +1,170 @@
+// Package featurerun is the record of a feature run
+// (docs/plans/beads-feature-runs.md, section 2): the daemon object that binds
+// one target bead to one workflow. It has the record, its store and the pure
+// derivation of a run's view from the record and bd's data. It runs no bd and
+// no git; the daemon's feature service does (internal/service/local).
+package featurerun
+
+import (
+	"strconv"
+	"strings"
+	"time"
+)
+
+// State is a run state (section 2.5).
+type State string
+
+const (
+	StateActive      State = "active"
+	StateWaiting     State = "waiting"
+	StateStopped     State = "stopped"
+	StateReadyToLand State = "ready_to_land"
+	StateLanding     State = "landing"
+	StateLandFailed  State = "land_failed"
+	StateLanded      State = "landed"
+	StateAbandoned   State = "abandoned"
+)
+
+var states = []State{StateActive, StateWaiting, StateStopped, StateReadyToLand,
+	StateLanding, StateLandFailed, StateLanded, StateAbandoned}
+
+// Valid reports whether s is a run state.
+func (s State) Valid() bool {
+	for _, known := range states {
+		if s == known {
+			return true
+		}
+	}
+	return false
+}
+
+// Terminal reports whether the run has ended for good.
+func (s State) Terminal() bool { return s == StateLanded || s == StateAbandoned }
+
+// Who added a bead to a run.
+const (
+	AddedByStart = "start"
+	AddedBySweep = "sweep"
+)
+
+// The changes of the scope log.
+const (
+	ScopeAdded   = "added"
+	ScopeRemoved = "removed"
+)
+
+// NoteCarried marks a bead that left the scope after its work was done on
+// the branch: it stays in the run and lands with the branch.
+const NoteCarried = "carried"
+
+// Base is where one repo's branch was cut from.
+type Base struct {
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
+}
+
+// Repo is one repository of a run's workflow.
+type Repo struct {
+	// Path is the main checkout, Worktree the run's own.
+	Path          string `json:"path"`
+	Worktree      string `json:"worktree"`
+	DefaultBranch string `json:"default_branch"`
+}
+
+// Prior is what a bead was before the run claimed it, for the release.
+type Prior struct {
+	Status   string `json:"status"`
+	Assignee string `json:"assignee"`
+}
+
+// Bead is one bead of a run.
+type Bead struct {
+	// State is stored only for in_flow, done_on_branch, failed and landed.
+	// The other states come from the graph.
+	State   string            `json:"state,omitempty"`
+	Flow    string            `json:"flow,omitempty"`
+	Commits map[string]string `json:"commits,omitempty"`
+	// Prior is set before the run claims the bead, so that no claim can
+	// exist that the record does not know. A release still looks at bd
+	// first: Prior alone does not say that the run holds the bead.
+	Prior   *Prior    `json:"prior"`
+	AddedAt time.Time `json:"added_at"`
+	AddedBy string    `json:"added_by"`
+	Note    string    `json:"note,omitempty"`
+	// ClaimError is why the last claim of the bead failed.
+	ClaimError string `json:"claim_error,omitempty"`
+}
+
+// Done reports whether the bead's work is finished on the run's branch.
+func (b *Bead) Done() bool {
+	return b != nil && (b.State == stateDoneOnBranch || b.State == stateLanded)
+}
+
+// ScopeChange is one bead that joined or left the scope after the start.
+type ScopeChange struct {
+	At     time.Time `json:"at"`
+	Bead   string    `json:"bead"`
+	Change string    `json:"change"`
+}
+
+// Progress counts the beads that are the run's own work.
+type Progress struct {
+	Done  int `json:"done"`
+	Total int `json:"total"`
+}
+
+// Run is one feature run, as stored.
+type Run struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Target  string `json:"target"`
+	// BeadsDir is the bd workspace of the target, fixed at start.
+	BeadsDir    string `json:"beads_dir"`
+	Branch      string `json:"branch"`
+	WorkflowDir string `json:"workflow_dir"`
+	// Repos are the repositories of the workflow.
+	Repos map[string]Repo `json:"repos"`
+	Base  map[string]Base `json:"base"`
+	// Slot is the runtime slot; null while a project has no runtime config.
+	Slot     *int             `json:"slot"`
+	State    State            `json:"state"`
+	Beads    map[string]*Bead `json:"beads"`
+	Flows    []string         `json:"flows"`
+	ScopeLog []ScopeChange    `json:"scope_log"`
+	// Rules is the run-level house rules text.
+	Rules string `json:"rules,omitempty"`
+	// ScopeError is why the scope cannot be computed, such as a cycle.
+	ScopeError string `json:"scope_error,omitempty"`
+	// Releasing is set while an abandon, or the undo of a failed start, has
+	// claims it could not release. The sweep then claims nothing.
+	Releasing    bool   `json:"releasing,omitempty"`
+	ReleaseError string `json:"release_error,omitempty"`
+	// Progress is as of the last time the scope was computed.
+	Progress  Progress   `json:"progress"`
+	CreatedAt time.Time  `json:"created_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+}
+
+// Dirs are the directories of the run's workflow.
+func (r *Run) Dirs() []string {
+	out := []string{r.WorkflowDir}
+	for _, repo := range r.Repos {
+		out = append(out, repo.Worktree)
+	}
+	return out
+}
+
+const idPrefix = "fr"
+
+// idSeq is the number of a run ID, or 0 for anything else.
+func idSeq(id string) int {
+	digits, ok := strings.CutPrefix(id, idPrefix)
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}

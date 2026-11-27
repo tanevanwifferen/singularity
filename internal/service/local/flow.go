@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/engine"
+	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
@@ -31,6 +32,8 @@ type localFlowService struct {
 	beads *localBeadsService
 	// queue is read to see whether a flow's commit step has finished.
 	queue *queue.Manager
+	// runs are the feature runs, whose worktrees take no plain flow.
+	runs *featurerun.Registry
 }
 
 // Start validates a request and records a new flow.
@@ -40,6 +43,9 @@ func (s *localFlowService) Start(ctx context.Context, req service.FlowStartReque
 	}
 	if s.mgr == nil {
 		return nil, service.ErrUnavailable
+	}
+	if err := refuseRunDir(s.runs, req.WorkDir); err != nil {
+		return nil, err
 	}
 	if req.BeadID != "" {
 		return s.startFromBead(ctx, req)

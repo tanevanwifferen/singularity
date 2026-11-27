@@ -97,9 +97,13 @@ func (c *Client) ProjectSubscribe(ctx context.Context, handle service.ProjectHan
 }
 
 // ProjectCreateWorkflow calls Project.CreateWorkflow.
-func (c *Client) ProjectCreateWorkflow(ctx context.Context, handle service.ProjectHandle, branch, baseDir string) (*api.FeatureWorkflow, error) {
+func (c *Client) ProjectCreateWorkflow(ctx context.Context, handle service.ProjectHandle, branch, baseDir string,
+	opts ...service.WorkflowCreateOptions) (*api.FeatureWorkflow, error) {
 	var wf api.FeatureWorkflow
 	req := api.WorkflowCreateRequest{Handle: handle, Branch: branch, BaseDir: baseDir}
+	for _, o := range opts {
+		req.Base = o.Base
+	}
 	if err := c.post(ctx, "/api/project/workflow/create", req, &wf); err != nil {
 		return nil, err
 	}

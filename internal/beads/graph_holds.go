@@ -19,8 +19,13 @@ func (sc *scope) readyWarnings(b *GraphBead) []GraphWarning {
 	}
 	if b.Type == typeGate {
 		warn(WarnGateOpen, "%s is a bd gate, not work: it is resolved in bd, so do not start a flow on it", b.ID)
+	} else if kind := recordKind(sc.issues[b.ID]); kind != "" {
+		warn(WarnNotWork, "%s is a bd record (%s), not work: `bd ready` does not offer it, so do not start a flow on it",
+			b.ID, kind)
 	}
 	switch {
+	case sc.own(sc.issues[b.ID]):
+		// in_progress is the viewing run's own claim.
 	case b.Status == statusInProgress:
 		// With an assignee the bead is held, not ready.
 		warn(WarnStatusNotOpen, "%s has nothing to wait for, but it is in_progress with no assignee: somebody may "+
@@ -57,7 +62,7 @@ func (sc *scope) holdBack(issue *Issue) string {
 		to := d.TargetID()
 		switch d.Kind() {
 		case depBlocks, depConditionalBlocks:
-			if other := sc.issues[to]; other != nil && other.Status != statusClosed {
+			if other := sc.issues[to]; other != nil && other.Status != statusClosed && !sc.finished(to) {
 				return "is blocked by " + to
 			}
 		case depWaitsFor:
@@ -78,7 +83,7 @@ func (sc *scope) gateKeptBy(d Dependency) []string {
 	var open []string
 	for _, child := range sc.children[d.TargetID()] {
 		switch {
-		case sc.issues[child].Status != statusClosed:
+		case sc.issues[child].Status != statusClosed && !sc.finished(child):
 			open = append(open, child)
 		case d.Metadata.anyChildren():
 			return nil

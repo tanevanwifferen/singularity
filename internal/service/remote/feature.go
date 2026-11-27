@@ -1,0 +1,33 @@
+package remote
+
+import (
+	"context"
+
+	"gitlab.com/tanevanwifferen1/singularity/internal/api"
+	"gitlab.com/tanevanwifferen1/singularity/internal/client"
+	"gitlab.com/tanevanwifferen1/singularity/internal/service"
+)
+
+// remoteFeatureService implements service.FeatureService as a straight
+// call-through.
+type remoteFeatureService struct {
+	c *client.Client
+}
+
+var _ service.FeatureService = (*remoteFeatureService)(nil)
+
+func (s *remoteFeatureService) Start(ctx context.Context, t service.BeadsTarget, opts service.FeatureStartOptions) (*service.FeatureStartResult, error) {
+	return s.c.FeatureStart(ctx, api.FeatureStartRequest{BeadsTarget: t, Options: opts})
+}
+
+func (s *remoteFeatureService) Status(ctx context.Context, t service.BeadsTarget, run string) (*service.FeatureStatus, error) {
+	return s.c.FeatureStatus(ctx, api.FeatureRunRequest{BeadsTarget: t, Run: run})
+}
+
+func (s *remoteFeatureService) List(ctx context.Context, t service.BeadsTarget, states []service.FeatureRunState) (*service.FeatureList, error) {
+	return s.c.FeatureList(ctx, api.FeatureListRequest{BeadsTarget: t, States: states})
+}
+
+func (s *remoteFeatureService) Abandon(ctx context.Context, t service.BeadsTarget, run string, removeWorkflow bool) (*service.FeatureAbandonResult, error) {
+	return s.c.FeatureAbandon(ctx, api.FeatureAbandonRequest{BeadsTarget: t, Run: run, RemoveWorkflow: removeWorkflow})
+}

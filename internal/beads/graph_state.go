@@ -21,6 +21,12 @@ func BuildGraph(issues []Issue, target string, opts GraphOptions) (*Graph, error
 		return nil, fmt.Errorf("%w: %s", ErrIssueNotFound, target)
 	}
 	sc := closure(index, target)
+	if opts.Own != nil {
+		sc.own = opts.Own
+	}
+	if opts.Done != nil {
+		sc.finished = opts.Done
+	}
 	if steps := sc.cycle(); steps != nil {
 		return nil, &CycleError{Target: target, Steps: steps}
 	}
@@ -32,14 +38,14 @@ func BuildGraph(issues []Issue, target string, opts GraphOptions) (*Graph, error
 	beads := make(map[string]*GraphBead, len(sc.ids))
 	for _, id := range sc.ids {
 		beads[id] = sc.bead(id)
-		if run := holdingRun(index[id]); run != "" {
+		if run := holdingRun(index[id]); run != "" && !sc.own(index[id]) {
 			g.Overlaps = append(g.Overlaps, GraphOverlap{Bead: id, Run: run,
 				Branch: index[id].Metadata.String(MetaBranch), State: index[id].Metadata.String(MetaState)})
 		}
 	}
 	sc.layer(beads)
 	for _, id := range sc.ids {
-		g.Counts.add(beads[id].State)
+		g.Counts.Add(beads[id].State)
 		for _, e := range sc.needs[id] {
 			beads[id].Needs = appendNew(beads[id].Needs, e.Needs)
 			beads[e.Needs].NeededBy = appendNew(beads[e.Needs].NeededBy, id)
@@ -95,22 +101,24 @@ func (sc *scope) state(id string) (string, *HeldBy) {
 	case issue.IssueType == typeDecision:
 		return GraphNeedsDecision, nil
 	}
-	if run := holdingRun(issue); run != "" {
-		return GraphBlockedByRun, &HeldBy{Run: run}
-	}
-	// singularity counts as a holder too: without a run record, its claim
-	// means a flow or task is on the bead.
-	if issue.Status == statusInProgress && issue.Assignee != "" {
-		return GraphHeld, &HeldBy{Actor: issue.Assignee}
+	if !sc.own(issue) {
+		if run := holdingRun(issue); run != "" {
+			return GraphBlockedByRun, &HeldBy{Run: run}
+		}
+		// singularity counts as a holder too: outside the viewing run, its
+		// claim means a flow or task is on the bead.
+		if issue.Status == statusInProgress && issue.Assignee != "" {
+			return GraphHeld, &HeldBy{Actor: issue.Assignee}
+		}
 	}
 	unfinished := false
 	for _, e := range sc.needs[id] {
 		needed := sc.issues[e.Needs]
-		if needed.Status == statusClosed {
+		if needed.Status == statusClosed || sc.finished(e.Needs) {
 			continue
 		}
 		unfinished = true
-		if run := holdingRun(needed); run != "" && needed.IssueType != typeDecision {
+		if run := holdingRun(needed); run != "" && needed.IssueType != typeDecision && !sc.own(needed) {
 			return GraphBlockedByRun, &HeldBy{Run: run, Bead: needed.ID}
 		}
 	}
@@ -143,7 +151,8 @@ func (sc *scope) layer(beads map[string]*GraphBead) {
 	}
 }
 
-func (c *GraphCounts) add(state string) {
+// Add counts one bead in the given state.
+func (c *GraphCounts) Add(state string) {
 	c.Total++
 	switch state {
 	case GraphReady:
@@ -158,6 +167,14 @@ func (c *GraphCounts) add(state string) {
 		c.Held++
 	case GraphClosed:
 		c.Closed++
+	case GraphInFlow:
+		c.InFlow++
+	case GraphDoneOnBranch:
+		c.DoneOnBranch++
+	case GraphFailed:
+		c.Failed++
+	case GraphLanded:
+		c.Landed++
 	}
 }
 

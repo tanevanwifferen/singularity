@@ -46,5 +46,6 @@ func New(c *client.Client) *service.Services {
 		Flow:     &remoteFlowService{c: c},
 		Jira:     &remoteJiraService{c: c},
 		Beads:    &remoteBeadsService{c: c},
+		Feature:  &remoteFeatureService{c: c},
 	}
 }

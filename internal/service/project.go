@@ -59,7 +59,8 @@ type ProjectService interface {
 
 	// CreateWorkflow creates a new multi-repo feature workflow for `branch`.
 	// baseDir overrides the per-project default if non-empty.
-	CreateWorkflow(ctx context.Context, handle ProjectHandle, branch, baseDir string) (*FeatureWorkflow, error)
+	CreateWorkflow(ctx context.Context, handle ProjectHandle, branch, baseDir string,
+		opts ...WorkflowCreateOptions) (*FeatureWorkflow, error)
 
 	// RemoveWorkflow tears down the workflow for `branch`: removes every
 	// repo's worktree, deletes the local and remote feature branches, and
@@ -84,4 +85,12 @@ type ProjectService interface {
 	// SubscribeWorkflows streams workflow_updated events, replacing the
 	// current workflowTickCmd polling loop in workflows.go.
 	SubscribeWorkflows(ctx context.Context, handle ProjectHandle) (<-chan WorkflowEvent, func(), error)
+}
+
+// WorkflowCreateOptions are the optional settings of CreateWorkflow.
+type WorkflowCreateOptions struct {
+	// Base is where the new branch is cut from: "origin" (the default) is
+	// the freshly fetched origin/<default>, "local" the local default
+	// branch, which may hold commits origin does not have.
+	Base string `json:"base,omitempty"`
 }

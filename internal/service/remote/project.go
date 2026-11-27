@@ -63,8 +63,9 @@ func (s *remoteProjectService) Subscribe(ctx context.Context, handle service.Pro
 }
 
 // CreateWorkflow creates a new multi-repo feature workflow.
-func (s *remoteProjectService) CreateWorkflow(ctx context.Context, handle service.ProjectHandle, branch, baseDir string) (*service.FeatureWorkflow, error) {
-	return s.c.ProjectCreateWorkflow(ctx, handle, branch, baseDir)
+func (s *remoteProjectService) CreateWorkflow(ctx context.Context, handle service.ProjectHandle, branch, baseDir string,
+	opts ...service.WorkflowCreateOptions) (*service.FeatureWorkflow, error) {
+	return s.c.ProjectCreateWorkflow(ctx, handle, branch, baseDir, opts...)
 }
 
 // RemoveWorkflow tears down the workflow for `branch`.

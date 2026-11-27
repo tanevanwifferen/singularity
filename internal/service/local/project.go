@@ -357,25 +357,54 @@ func (s *localProjectService) Subscribe(ctx context.Context, handle service.Proj
 // On partial failure the workflow is still returned (and persisted) with the
 // failing repos carrying a per-repo Error; only a total failure is an error,
 // so callers never lose the layout of the worktrees that did get created.
-func (s *localProjectService) CreateWorkflow(ctx context.Context, handle service.ProjectHandle, branch, baseDir string) (*service.FeatureWorkflow, error) {
+func (s *localProjectService) CreateWorkflow(ctx context.Context, handle service.ProjectHandle, branch, baseDir string,
+	opts ...service.WorkflowCreateOptions) (*service.FeatureWorkflow, error) {
 	if err := checkCtx(ctx); err != nil {
 		return nil, err
 	}
+	base := ""
+	for _, o := range opts {
+		base = o.Base
+	}
+	switch base {
+	case "", project.BaseOrigin, project.BaseLocal:
+	default:
+		return nil, fmt.Errorf("%w: unknown base %q (use origin or local)", service.ErrInvalidRequest, base)
+	}
+	wf, createErr, err := s.createWorkflow(handle, branch, baseDir, base)
+	switch {
+	case wf == nil:
+		return nil, err
+	case createErr != nil && wf.Status().WorktreesCreated == 0:
+		return nil, wrapErr(createErr)
+	}
+	return wf, err
+}
+
+// createWorkflow makes the worktrees and persists the workflow. wf is nil
+// when nothing was attempted; err then says why. With a wf, createErr is what
+// went wrong in some or all repos and err what went wrong saving it.
+func (s *localProjectService) createWorkflow(handle service.ProjectHandle, branch, baseDir, base string) (
+	wf *service.FeatureWorkflow, createErr, err error) {
 	p, err := s.resolve(handle)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	key, err := s.keyForHandle(handle)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if baseDir == "" {
 		baseDir = project.DefaultWorkflowBaseDir(p.Name)
 	}
 
-	wf := project.NewFeatureWorkflow(p, branch, baseDir)
+	wf = project.NewFeatureWorkflow(p, branch, baseDir)
+	wf.Base = base
 	if err := wf.CheckBranchAvailable(); err != nil {
-		return nil, wrapErr(err)
+		return nil, nil, wrapErr(err)
+	}
+	if err := wf.CheckBase(); err != nil {
+		return nil, nil, wrapErr(err)
 	}
 
 	// A persisted workflow for the same branch can only be a leftover whose
@@ -391,19 +420,11 @@ func (s *localProjectService) CreateWorkflow(ctx context.Context, handle service
 		}
 	}
 
-	createErr := wf.CreateAllWorktrees()
+	createErr = wf.CreateAllWorktrees()
 
 	// Persist even on partial failure: the worktrees that did get created are
 	// real and must stay tracked, or cleanup later misses them.
-	saveErr := project.SaveWorkflows(key, append(others, wf))
-
-	if createErr != nil && wf.Status().WorktreesCreated == 0 {
-		return nil, wrapErr(createErr)
-	}
-	if saveErr != nil {
-		return wf, wrapErr(saveErr)
-	}
-	return wf, nil
+	return wf, createErr, wrapErr(project.SaveWorkflows(key, append(others, wf)))
 }
 
 // RemoveWorkflow tears down the persisted workflow for `branch`: worktrees

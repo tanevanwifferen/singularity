@@ -223,6 +223,12 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/jira/ai/refine_proposal", wrap(s.handleJiraRefineProposal))
 	mux.HandleFunc("/api/jira/ai/review", wrap(s.handleJiraReviewTickets))
 
+	// Feature runs.
+	mux.HandleFunc("/api/feature/start", wrap(s.handleFeatureStart))
+	mux.HandleFunc("/api/feature/status", wrap(s.handleFeatureStatus))
+	mux.HandleFunc("/api/feature/list", wrap(s.handleFeatureList))
+	mux.HandleFunc("/api/feature/abandon", wrap(s.handleFeatureAbandon))
+
 	// Beads.
 	mux.HandleFunc("/api/beads/resolve", wrap(s.handleBeadsResolve))
 	mux.HandleFunc("/api/beads/states", wrap(s.handleBeadsStates))

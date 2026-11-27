@@ -32,5 +32,8 @@ func (s *localBeadsService) Graph(ctx context.Context, target service.BeadsTarge
 		return nil, mapBeadsErr(err)
 	}
 	graph.Project, graph.Repo, graph.BeadsDir = res.Project, res.Repo, ws.BeadsDir
+	if run, ok := s.runs.ForTarget(ws.BeadsDir, id); ok {
+		graph.Run = &run.ID
+	}
 	return graph, nil
 }

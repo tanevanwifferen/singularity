@@ -55,6 +55,8 @@ type WorkflowCreateRequest struct {
 	Handle  service.ProjectHandle `json:"project_handle"`
 	Branch  string                `json:"branch"`
 	BaseDir string                `json:"base_dir"`
+	// Base is "origin" (also the empty value) or "local".
+	Base string `json:"base,omitempty"`
 }
 
 // WorkflowRemoveRequest is the body for POST /api/project/workflow/remove.

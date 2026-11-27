@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/beads"
+	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
 
@@ -24,6 +25,8 @@ type localBeadsService struct {
 	mainRepo beads.MainRepoFunc
 	cache    *beadsCache
 	version  bdVersionCache
+	// runs are the feature runs, which hold beads. May be nil.
+	runs *featurerun.Registry
 
 	// writeMu serialises writes per beads directory.
 	writeMu sync.Map

@@ -88,6 +88,7 @@ func runWorkflowCreate(ctx context.Context, args []string) int {
 	project := fs.String("project", "", "project handle (required)")
 	branch := fs.String("branch", "", "feature branch name (required)")
 	baseDir := fs.String("base-dir", "", "base directory for worktrees (default ~/.worktrees/<project>)")
+	base := fs.String("base", "", "where the branch is cut from: origin (default: the fetched origin/<default>) or local (the local default branch)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -96,13 +97,17 @@ func runWorkflowCreate(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --project and --branch are required")
 		return 2
 	}
+	if *base != "" && *base != "origin" && *base != "local" {
+		fmt.Fprintln(os.Stderr, "error: --base must be origin or local")
+		return 2
+	}
 	c, err := newClient()
 	if err != nil {
 		return die(err)
 	}
 	tctx, cancel := withTimeout(ctx)
 	defer cancel()
-	wf, err := c.ProjectCreateWorkflow(tctx, handle, *branch, *baseDir)
+	wf, err := c.ProjectCreateWorkflow(tctx, handle, *branch, *baseDir, service.WorkflowCreateOptions{Base: *base})
 	if err != nil {
 		return die(err)
 	}

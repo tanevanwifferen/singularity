@@ -269,7 +269,8 @@ func Run(opts RunOptions) error {
 	// second time.
 	flowMgr.Restore()
 
-	services := local.New(srv.Engine(), loader, jiraCfg, taskQueue, flowMgr)
+	services := local.New(srv.Engine(), loader, jiraCfg, taskQueue, flowMgr,
+		local.WithFeatureRuns(restoreFeatureRuns(paths.Runs)))
 	srv.SetServices(services)
 
 	// Beads. Installed before the scheduler and the reconciler start, so
@@ -279,6 +280,7 @@ func Run(opts RunOptions) error {
 	taskQueue.Start()
 	flowMgr.StartReconciler()
 	lifecycle.Start()
+	stopRunSweeper := startRunSweeper(services)
 
 	log.Printf("singularity daemon listening at %s (pid %d)", listenURL, os.Getpid())
 
@@ -335,6 +337,7 @@ func Run(opts RunOptions) error {
 	// The bead lifecycle stops first. Whatever it had not reported yet is
 	// reported after the next start.
 	lifecycle.Stop()
+	stopRunSweeper()
 	if !flowMgr.StopReconciler() {
 		log.Printf("flow: reconciler did not drain in time; continuing shutdown")
 	}

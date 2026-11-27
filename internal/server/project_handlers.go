@@ -219,7 +219,8 @@ func (s *Server) handleWorkflowCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeCoded(w, api.ErrCodeBadRequest, "invalid request")
 		return
 	}
-	wf, err := s.Services.Project.CreateWorkflow(r.Context(), req.Handle, req.Branch, req.BaseDir)
+	wf, err := s.Services.Project.CreateWorkflow(r.Context(), req.Handle, req.Branch, req.BaseDir,
+		service.WorkflowCreateOptions{Base: req.Base})
 	if err != nil {
 		s.writeServiceErr(w, err)
 		return

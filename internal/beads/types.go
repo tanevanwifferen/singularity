@@ -59,6 +59,8 @@ type Issue struct {
 	DependentCount     int          `json:"dependent_count,omitempty"`
 	CommentCount       int          `json:"comment_count,omitempty"`
 	Metadata           Metadata     `json:"metadata,omitempty"`
+	Ephemeral          bool         `json:"ephemeral,omitempty"`
+	IsTemplate         bool         `json:"is_template,omitempty"`
 
 	// Repo is singularity's addition, not bd's: the project repo an issue
 	// came from when several per-repo workspaces contribute to one list.

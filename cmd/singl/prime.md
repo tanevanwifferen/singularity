@@ -444,10 +444,12 @@ it, or with `held_by.bead` a bead it needs), `held` (`in_progress` for
 `held_by.actor`; `singularity` there means a flow or task is on it, or one
 ended without closing it) or `closed` (hidden without `--all-states`; `counts`
 covers the whole scope). Read `overlaps` and `warnings` too: a `ready` bead
-with `parent_blocked`, `status_not_open`, `waits_for_gate`, `deferred_until`
-or `gate_open` is not work to start as it is (`bd ready` does not offer it, or
-it is a gate and no work). A `depth_limit` warning means `--depth` hid beads. A
-dependency cycle exits `1` and names the cycle.
+with `parent_blocked`, `status_not_open`, `waits_for_gate`, `deferred_until`,
+`gate_open` or `not_work` is not work to start as it is (`bd ready` does not
+offer it, or it is a gate or another bd record such as a `message` or
+`molecule`, and no work). A `depth_limit` warning means `--depth` hid beads. A
+dependency cycle exits `1` and names the cycle. `run` names the live feature
+run that has this target, or is `null`; the states stay those of bd.
 
 On `waits-for` the graph is stricter than bd. For the graph, X that
 `waits-for` Y needs Y itself closed (and with it Y's children). bd waits only
@@ -467,6 +469,62 @@ own `blocks` / `conditional-blocks` dependency is open, or when another actor
 holds it. It does not look at `waits-for`, children, parents or `defer_until`.
 The bead of a bare epic has no work of its own: close it yourself once all it
 needs is closed.
+
+**Feature runs.** A feature run binds one target bead (usually an epic) to one
+workflow, and claims the target and everything it needs, so that no other run
+or plain flow takes those beads. **This version has no `feature flow`,
+`feature wait` or `feature land` yet: a run claims and tracks its beads, but it
+takes no flows.** While a run lives, `flow start` and `queue add` are refused
+(`CONFLICT`) with a `--workdir` inside its workflow, and `--bead` is refused
+for a bead it holds. So to build a feature now, use plain `flow start --bead`
+as above, and start a run only when the user asks for one.
+
+```
+singl --json feature start   --project proj-x --target x-e1 [--branch B] [--base-dir D] [--rules-file F] [--no-overlap]
+# → {"project":..,"beads_dir":..,"resolved_from":"flag","run":{"id":"fr1","state":"active","branch":..,
+#     "workflow_dir":..,"slot":null,"base":{"api":{"ref":"main","commit":..}}},
+#    "claimed":[..],"not_claimed":[{"bead":"x-d1","why":"decision"}],"warnings":[]}
+singl --json feature status  --run fr1
+singl --json feature list    [--project proj-x] [--state active,ready_to_land]
+singl --json feature abandon --run fr1 [--remove-workflow]
+```
+
+- `start` creates the workflow itself (do not run `workflows create` first). It
+  cuts the branch from the **local** default branch of every repo, not from
+  origin (a warning says when local is behind); the default name is
+  `feat/<target>-<title>`. It claims every `open` bead of the scope that nobody
+  holds: `in_progress`, assignee `singularity`, metadata `singl.run`,
+  `singl.branch`, `singl.state=queued`. `not_claimed` gives the reason for the
+  rest (a decision, held by a run or actor, a status that is not `open`, a bd
+  record that is no work). Closed beads are in neither list. `CONFLICT`: the
+  target is closed, held, not claimable or has a run already; the branch
+  exists; a dependency cycle; with `--no-overlap`, a bead of the graph that
+  another run holds. A failed start leaves nothing behind. If its undo fails
+  too, the error names the run that is kept; `abandon` it.
+- `status` is the graph of the target with the run's states, plus `run`
+  (`state`, `default_moved`: per repo, commits on the default branch that the
+  run's branch lacks), `next` (`ready`, `needs_decision`, `blocked_by_run`,
+  `failed`), `flows`, `scope_log` and `progress`. In a run, `ready` means the
+  run holds the bead; a bead it does not hold is `waiting`, with a
+  `not_claimed` warning that says why. The scope is **live**: on every
+  `status`, and every 30 s in the daemon, a bead that joins the graph is
+  claimed (`added_by: "sweep"`, "Added since start") and one that leaves gets
+  its prior status and assignee back, both logged in `scope_log`. So `status`
+  can write to bd. A cycle sets `run.scope_error`; then `beads` is empty and
+  nothing is claimed until the edge is fixed. Run states: `active`, `waiting`
+  (for a decision, another run or a bead it cannot claim), `stopped`,
+  `ready_to_land`, `abandoned`.
+- `abandon` gives every bead the run still holds its prior status and assignee
+  back. A bead somebody else took, or that is closed, is left alone (`left`).
+  The branch and worktrees are kept and `remove_command` removes them;
+  `--remove-workflow` does that at once, deleting the branch locally and on
+  origin together with uncommitted work (it asks first on a terminal, and does
+  not ask a script). Never abandon a run without the user's approval. If a
+  bead cannot be released the command exits `1` and the run stays; run it
+  again.
+- `start` needs `--project` (or `--repo`); `status` and `abandon` take it only
+  as a check. No feature verb uses the cwd. Exit `0` ok, `1` error (unknown run:
+  `NOT_FOUND`), `2` usage.
 
 Every answer says what it resolved: JSON carries `project` (handle, empty for
 a repo outside any project), `beads_dir` (absolute) and `resolved_from`
@@ -815,7 +873,7 @@ idempotent for the repos that already cleaned.
 | `agents` | list get spawn resume kill remove output input wait wait-all watch watch-all chat stats | `--id` `--workdir` `--prompt` `--message` `--offset` `--tail` (`output`) `--last` (`get` only) `--full` `--model` `--effort` `--smart-route` `--max-turns` `--timeout` `--interval` `--any` `--backend` |
 | `flow` | start continue list show tree wait cancel remove | `--workdir` `--prompt` `--jira` `--bead` `--project` `--repo` (with `--bead`) `--review-prompt` `--max-rounds` `--rounds` (continue: extra rounds, default 3) `--title` `--id` `--state` `--model` `--effort` `--timeout` `--interval` `--backend` `--context-file` `--allowed-tools` `--reviewer-model` `--reviewer-effort` `--smart-route` `--no-smart-route` (no `--use-worktree`; `--max-retries` is rejected) |
 | `project` | list status load info refresh update branch-check context workflows | `--name` (load) `--project` (handle) `--branch` `--dir` (update) |
-| `workflows` | list create remove discover | `--project` `--branch` `--base-dir` (create makes a worktree per repo; remove tears the whole workflow down) |
+| `workflows` | list create remove discover | `--project` `--branch` `--base-dir` `--base origin\|local` (create makes a worktree per repo, `--base local` cuts from the local default branch; remove tears the whole workflow down) |
 | `branches` | list checkout create delete head compare | `--repo` `--branch` `--start-point` `--base` `--head` `--force` |
 | `diff` | workdir branch file staged unstaged merge-base all-repos | `--repo` `--base` `--head` `--file` `--project` |
 | `commit` | suggest generate stage create files diff file-diff cherry-pick reset amend | `--repo` `--hash` `--file` (repeatable) `--all` `--message` `--mode soft\|mixed\|hard` |
@@ -828,6 +886,7 @@ idempotent for the repos that already cleaned.
 | `forge` | info auth provider | `--repo` |
 | `jira` | search get mine create update comment link ai | `--jql` `--key` `--project` `--type` `--summary` `--desc` `--field` `--value` `--body` `--from` `--to` |
 | `jira ai` | refine stories review | `--key` `--repo` `--focus` `--instruction` `--project` |
+| `feature` | start status list abandon | `--project` `--repo` `--target` `--branch` `--base-dir` `--rules-file` `--no-overlap` (start) `--run` (status, abandon) `--state` (list) `--remove-workflow` (abandon) |
 | `beads` | list ready show create update close comment dep status install init | `--project` `--repo` `--id` `--status` `--priority` `--label` `--assignee` `--limit` `--title` `--description` `--type` `--labels` `--deps` `--repo-name` `--reason` `--force` `--body` `--on` `--prefix` `--viewer` `--run` (`dep add`, `dep remove`) |
 
 Streaming (blocking) commands: `agents watch`, `agents watch-all`, `agents chat`,

@@ -13,7 +13,7 @@ import (
 )
 
 // The state of a bead in a graph. These are the states bd data alone can
-// give; in_flow, done_on_branch, failed and landed need a run record.
+// give.
 const (
 	GraphClosed        = "closed"
 	GraphWaiting       = "waiting"
@@ -21,6 +21,14 @@ const (
 	GraphNeedsDecision = "needs_decision"
 	GraphBlockedByRun  = "blocked_by_run"
 	GraphHeld          = "held"
+)
+
+// The states that only a feature run record gives (internal/featurerun).
+const (
+	GraphInFlow       = "in_flow"
+	GraphDoneOnBranch = "done_on_branch"
+	GraphFailed       = "failed"
+	GraphLanded       = "landed"
 )
 
 // How a bead came into the graph.
@@ -41,6 +49,7 @@ const (
 	WarnGateOpen           = "gate_open"
 	WarnWaitsForGate       = "waits_for_gate"
 	WarnDeferredUntil      = "deferred_until"
+	WarnNotWork            = "not_work"
 )
 
 const (
@@ -68,6 +77,13 @@ type GraphOptions struct {
 	// Depth, when above 0, shows only the beads at most that many edges
 	// from the target.
 	Depth int `json:"depth,omitempty"`
+
+	// Own and Done are the view of a feature run on its own graph. The
+	// daemon sets them; they never travel. Own reports a bead the run
+	// holds: its claim is not a hold. Done reports a bead that is finished
+	// on the run's branch: nothing waits for it, although bd has it open.
+	Own  func(*Issue) bool    `json:"-"`
+	Done func(id string) bool `json:"-"`
 }
 
 // HeldBy says who stands in the way of a bead. Run or Actor is set. Bead is
@@ -127,6 +143,11 @@ type GraphCounts struct {
 	BlockedByRun  int `json:"blocked_by_run"`
 	Held          int `json:"held,omitempty"`
 	Closed        int `json:"closed"`
+	// The states of a feature run's view.
+	InFlow       int `json:"in_flow,omitempty"`
+	DoneOnBranch int `json:"done_on_branch,omitempty"`
+	Failed       int `json:"failed,omitempty"`
+	Landed       int `json:"landed,omitempty"`
 }
 
 // Graph is the answer to `singl beads graph`.
@@ -135,8 +156,8 @@ type Graph struct {
 	Repo     string `json:"repo,omitempty"`
 	BeadsDir string `json:"beads_dir"`
 	Target   string `json:"target"`
-	// Run is the feature run the graph belongs to. Always null until
-	// feature runs exist.
+	// Run is the live feature run that has this target, or null. The states
+	// stay those of bd; `feature status` has the run's own.
 	Run *string `json:"run"`
 	// Beads is ordered by layer, then ID.
 	Beads    []GraphBead    `json:"beads"`
@@ -167,7 +188,10 @@ func (e *CycleError) Error() string {
 // scope is the closure of a target.
 type scope struct {
 	target string
-	issues map[string]*Issue // every issue of the workspace
+	// own and finished are GraphOptions.Own and .Done, never nil.
+	own      func(*Issue) bool
+	finished func(string) bool
+	issues   map[string]*Issue // every issue of the workspace
 	// children holds every issue's children, in the scope or not.
 	children map[string][]string
 	// ids is the scope in CompareIDs order.
@@ -192,6 +216,7 @@ func closure(issues map[string]*Issue, target string) *scope {
 	}
 	sc := &scope{
 		target: target, issues: issues, children: children, needs: map[string][]GraphEdge{},
+		own: func(*Issue) bool { return false }, finished: func(string) bool { return false },
 		via: map[string]string{target: ViaTarget}, distance: map[string]int{target: 0},
 	}
 	queue := []string{target}

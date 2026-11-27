@@ -20,6 +20,7 @@ type Paths struct {
 	Config  string // <Dir>/daemon.json (optional)
 	Queues  string // <Dir>/queues (one JSON file per task queue)
 	Flows   string // <Dir>/flows (one JSON file per flow, plus a verdict dir each)
+	Runs    string // <Dir>/runs (one JSON file per feature run)
 }
 
 // envHome is the override env var documented in DAEMON-LIFECYCLE §1.
@@ -63,5 +64,6 @@ func PathsFor(dir string) Paths {
 		Config:  filepath.Join(dir, "daemon.json"),
 		Queues:  filepath.Join(dir, "queues"),
 		Flows:   filepath.Join(dir, "flows"),
+		Runs:    filepath.Join(dir, "runs"),
 	}
 }

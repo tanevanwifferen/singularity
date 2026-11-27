@@ -35,6 +35,7 @@ func New() *service.Services {
 		Flow:     NewFlowStub(),
 		Jira:     jiraStub{},
 		Beads:    NewBeadsStub(),
+		Feature:  featureStub{},
 	}
 }
 
@@ -304,7 +305,7 @@ func (projectStub) Subscribe(context.Context, service.ProjectHandle) (<-chan ser
 	close(ch)
 	return ch, func() {}, nil
 }
-func (projectStub) CreateWorkflow(context.Context, service.ProjectHandle, string, string) (*service.FeatureWorkflow, error) {
+func (projectStub) CreateWorkflow(context.Context, service.ProjectHandle, string, string, ...service.WorkflowCreateOptions) (*service.FeatureWorkflow, error) {
 	return nil, unavail()
 }
 func (projectStub) RemoveWorkflow(context.Context, service.ProjectHandle, string) (*service.FeatureWorkflow, error) {
