@@ -141,34 +141,8 @@ type hcRunParams struct {
 	On string `json:"on,omitempty"`
 }
 
-type hcSendParams struct {
-	Terminal string  `json:"terminal"`
-	Text     string  `json:"text"`
-	Wait     bool    `json:"wait,omitempty"`
-	Timeout  float64 `json:"timeout,omitempty"`
-	// If types the text only when the status is exactly this.
-	If string `json:"if,omitempty"`
-}
-
-type hcTargetParams struct {
-	Terminal string   `json:"terminal"`
-	Timeout  float64  `json:"timeout,omitempty"`
-	Keys     []string `json:"keys,omitempty"`
-	Lines    int      `json:"lines,omitempty"`
-}
-
-type hcListParams struct {
-	Labels map[string]string `json:"labels"`
-	All    bool              `json:"all"`
-}
-
-type hcListResult struct {
-	Terminals []hcTerminal `json:"terminals"`
-}
-
-type hcInterruptResult struct {
-	Outcome string `json:"outcome"` // stopped, exited, still_working or unknown
-}
+// hcParams are the parameters of every method but terminal.run.
+type hcParams map[string]any
 
 type hcReadResult struct {
 	Text string `json:"text"`
@@ -287,7 +261,7 @@ func (c hcClient) get(ctx context.Context, terminal string) (*hcTerminal, error)
 	ctx, cancel := context.WithTimeout(ctx, hcCallTimeout)
 	defer cancel()
 	var t hcTerminal
-	if err := c.call(ctx, "terminal.get", hcTargetParams{Terminal: terminal}, &t); err != nil {
+	if err := c.call(ctx, "terminal.get", hcParams{"terminal": terminal}, &t); err != nil {
 		return nil, err
 	}
 	return &t, nil

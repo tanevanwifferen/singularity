@@ -216,16 +216,10 @@ func newTestDriver(t *testing.T, f *hcFake, out *syncBuffer) *herdrDriver {
 		poll:  20 * time.Millisecond,
 		watch: time.Hour, // off unless a test is about it
 		// The rest only has to be short.
-		checkIn:      time.Second,
-		start:        10 * time.Second,
-		startPoll:    5 * time.Millisecond,
-		trustPause:   time.Millisecond,
-		trustGrace:   2 * time.Second,
-		settleQuiet:  50 * time.Millisecond,
-		settleCap:    600 * time.Millisecond,
-		steerRetry:   20 * time.Millisecond,
-		steerGrace:   30 * time.Millisecond,
-		startedGrace: 200 * time.Millisecond,
+		checkIn:   time.Second,
+		start:     10 * time.Second,
+		pause:     20 * time.Millisecond,
+		settleCap: 600 * time.Millisecond,
 	}
 	return d
 }

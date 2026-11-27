@@ -1,14 +1,10 @@
 package engine
 
 // One turn of the driver: submit a prompt, wait for claude to stop working,
-// tail the transcript meanwhile, and deliver follow-ups into the running
-// turn.
-//
-// Completion comes from hc's own turn accounting (terminal.send with wait,
-// then terminal.wait for each check-in). Rebuilding it from events.subscribe
-// would repeat what hc already decides (startup idle, blocked, exit) over a
-// long-lived connection that needs its own recovery; `wait --output` is for
-// programs, not agents.
+// tail the transcript meanwhile, and deliver follow-ups into the turn.
+// Completion is hc's own turn accounting (terminal.send with wait, then
+// terminal.wait per check-in); events.subscribe would rebuild it, and `wait
+// --output` is for programs, not agents.
 
 import (
 	"context"
@@ -42,14 +38,15 @@ func herdrFailed(status, format string, args ...any) herdrOutcome {
 // paste for up to 60s while a person has an unfinished draft.
 const herdrSendSlack = 90 * time.Second
 
-// runTurn submits one prompt and reports one result for it and for every
-// follow-up that arrives before that result. All output is emitted first: the
-// result is what marks the turn complete (handleResult), and whoever reads
-// the transcript then must find the turn in it. It returns false when the
-// terminal is gone.
-func (d *herdrDriver) runTurn(text string) bool {
+// runTurn reports one result for a prompt and the follow-ups that arrive
+// before it. They share one turn limit. All output is emitted first, because
+// the result is what marks the turn complete (handleResult). A failed result
+// names the follow-ups that did not run.
+func (d *herdrDriver) runTurn(text string) herdrOutcome {
 	d.busy.Store(true)
 	defer d.busy.Store(false)
+	d.blockedBefore, _ = d.waits.elapsed()
+	d.deadline = time.Now().Add(d.timing.turn)
 
 	d.trMu.Lock()
 	d.replied = false
@@ -72,36 +69,32 @@ func (d *herdrDriver) runTurn(text string) bool {
 	}()
 
 	var steered atomic.Bool
-	submit := func(text string) func() herdrOutcome {
-		return func() herdrOutcome { return d.submit(text) }
-	}
-	out := d.whileSteering(&steered, submit(text))
+	out := d.whileSteering(&steered, func() herdrOutcome { return d.submit(text) })
 	for out.state.OK {
 		d.settle()
-		// A follow-up that was not typed into the turn runs now, under the
-		// same result.
-		if next, ok := d.inbox.tryPop(); ok {
-			out = d.whileSteering(&steered, submit(next))
+		// A follow-up that was not typed into the turn runs now.
+		if next, ok := d.inbox.peek(); ok {
+			if d.turnLeft() <= 0 {
+				out = herdrFailed("", "turn exceeded %s before a follow-up could run", d.timing.turn)
+				break
+			}
+			d.inbox.take()
+			out = d.whileSteering(&steered, func() herdrOutcome { return d.submit(next) })
 			continue
 		}
 		// One that claude queued as the turn ended starts a moment later.
-		if steered.Swap(false) && !d.sleep(d.timing.steerGrace) {
+		if steered.Swap(false) && !d.sleep(3*d.timing.pause) {
 			break
 		}
-		t, err := d.hc.get(d.ctx, d.terminal)
-		switch {
-		case hcKind(err) == hcKindNotFound:
-			out = d.exited(err.Error())
-		case err != nil:
-			// The turn did end; a failed second look does not undo that.
-		case t.State == hcStateFinished:
-			out = d.exited(exitDetail(t))
-		case t.word() == "working":
+		t, bad := d.look()
+		if bad != nil {
+			out = *bad
+		} else if t.word() == "working" {
 			d.expectReply()
-			out = d.whileSteering(&steered, func() herdrOutcome { return d.await(time.Now().Add(d.timing.turn)) })
+			out = d.whileSteering(&steered, d.await)
 			continue
-		case t.word() == "blocked":
-			out = d.blocked(t)
+		} else if _, more := d.inbox.peek(); more {
+			continue // it arrived during the look
 		}
 		break
 	}
@@ -120,31 +113,42 @@ func (d *herdrDriver) runTurn(text string) bool {
 		d.emit(herdrMarkerErr, fmt.Sprintf("claude's transcript (%s) has no reply for this turn; read the terminal "+
 			"with `hc read %s --lines 200`", path, d.terminal))
 	}
-	state, _ := json.Marshal(out.state)
+	if !out.state.OK {
+		for next, ok := d.inbox.take(); ok; next, ok = d.inbox.take() {
+			d.emit(herdrMarkerErr, notDelivered(next))
+		}
+	}
+	d.emitState(out.state)
+	return out
+}
+
+func (d *herdrDriver) emitState(s herdrTurnState) {
+	state, _ := json.Marshal(s)
 	d.emit(herdrMarkerState, string(state))
-	return !out.dead
+}
+
+func notDelivered(prompt string) string {
+	return fmt.Sprintf("follow-up not delivered, because the turn failed: %q", truncate(prompt, 200))
 }
 
 // submit sends one prompt and waits for the turn it starts. The text travels
-// in the request body, so its size is not limited by argv.
+// in the request body, so argv does not limit its size.
 func (d *herdrDriver) submit(text string) herdrOutcome {
 	d.expectReply()
-	d.blockedBefore, _ = d.waits.elapsed()
-	deadline := time.Now().Add(d.timing.turn)
-	wait := d.waitSlice(deadline)
+	wait := d.waitSlice()
 
 	ctx, cancel := context.WithTimeout(d.ctx, wait+herdrSendSlack)
 	defer cancel()
 	var sent hcSendResult
 	err := d.hc.call(ctx, "terminal.send",
-		hcSendParams{Terminal: d.terminal, Text: text, Wait: true, Timeout: positiveSeconds(wait)}, &sent)
+		hcParams{"terminal": d.terminal, "text": text, "wait": true, "timeout": positiveSeconds(wait)}, &sent)
 	switch hcKind(err) {
 	case hcKindNotFound, hcKindFinished:
 		return d.exited(err.Error())
 	case hcKindBlocked:
 		// Never force: typing would answer claude's dialog.
-		if t, gerr := d.hc.get(d.ctx, d.terminal); gerr == nil {
-			return d.blocked(t)
+		if _, bad := d.look(); bad != nil {
+			return *bad
 		}
 		return herdrFailed("blocked", "claude is blocked (%v); answer it with `hc attach %s`", err, d.terminal)
 	}
@@ -153,50 +157,56 @@ func (d *herdrDriver) submit(text string) herdrOutcome {
 			"(`hc read %s --lines 200`) before you send it again", err, d.terminal)
 	}
 	if sent.Started != nil && !*sent.Started {
-		return d.confirmStarted(sent.Turn, deadline)
+		return d.confirmStarted(sent.Turn)
 	}
 	if sent.Wait == nil {
-		return d.await(deadline)
+		return d.await()
 	}
-	return d.judge(sent.Wait, deadline)
+	return d.judge(sent.Wait)
 }
 
 // await waits, one check-in at a time, until claude stops working.
-func (d *herdrDriver) await(deadline time.Time) herdrOutcome {
+func (d *herdrDriver) await() herdrOutcome {
 	failures := 0
 	for {
-		if d.turnLeft(deadline) <= 0 {
+		if d.turnLeft() <= 0 {
 			return d.expired()
 		}
-		wait := d.waitSlice(deadline)
+		began, wait := time.Now(), d.waitSlice()
 		ctx, cancel := context.WithTimeout(d.ctx, wait+hcCallTimeout)
 		var result hcWaitResult
 		err := d.hc.call(ctx, "terminal.wait",
-			hcTargetParams{Terminal: d.terminal, Timeout: positiveSeconds(wait)}, &result)
+			hcParams{"terminal": d.terminal, "timeout": positiveSeconds(wait)}, &result)
 		cancel()
+		pause := d.timing.pause - time.Since(began)
 		switch {
 		case hcKind(err) == hcKindNotFound:
 			return d.exited(err.Error())
 		case err != nil:
 			// Waiting is safe to repeat (the core may be restarting).
-			if failures++; failures >= 10 || !d.sleep(time.Second) {
+			if failures++; failures >= 10 {
 				return herdrFailed("", "waiting for claude: %v", err)
 			}
+			pause = time.Second
 		case result.Ended:
-			return d.judge(&result, deadline)
+			return d.judge(&result)
 		default:
 			failures = 0 // a check-in
+		}
+		// A check-in can come back at once (a message, not a timeout).
+		if !d.sleep(pause) {
+			return herdrFailed("", "shutting down")
 		}
 	}
 }
 
 // judge turns the end of a wait into the turn's outcome.
-func (d *herdrDriver) judge(w *hcWaitResult, deadline time.Time) herdrOutcome {
+func (d *herdrDriver) judge(w *hcWaitResult) herdrOutcome {
 	if !w.Ended {
 		if w.Reason == "not_started" {
-			return d.confirmStarted(w.Turn, deadline)
+			return d.confirmStarted(w.Turn)
 		}
-		return d.await(deadline)
+		return d.await()
 	}
 	switch w.Reason {
 	case "exit":
@@ -227,36 +237,50 @@ func (d *herdrDriver) judge(w *hcWaitResult, deadline time.Time) herdrOutcome {
 			t.Status.describe(), d.terminal)
 	case "", "working":
 		// A cleared status says nothing yet.
-		if !d.sleep(d.timing.startPoll) {
+		if !d.sleep(d.timing.pause) {
 			return herdrFailed("", "shutting down")
 		}
-		return d.await(deadline)
+		return d.await()
 	}
 	return herdrFailed(word, "claude reported the unknown status %q", word)
 }
 
-// confirmStarted handles a send hc did not see start within its few seconds.
-// The prompt is never resent: it may be in. Either claude is working after
-// all, or the turn already came and went (the turn number moved), or this
-// fails.
-func (d *herdrDriver) confirmStarted(sendTurn uint64, deadline time.Time) herdrOutcome {
-	giveUp := time.Now().Add(d.timing.startedGrace)
+// look reads claude's state. bad is the outcome when the terminal is gone or
+// claude is blocked. A failed call gives neither: it proves nothing.
+func (d *herdrDriver) look() (t hcTerminal, bad *herdrOutcome) {
+	got, err := d.hc.get(d.ctx, d.terminal)
+	var out herdrOutcome
+	switch {
+	case hcKind(err) == hcKindNotFound:
+		out = d.exited(err.Error())
+	case err != nil:
+		return t, nil
+	case got.State == hcStateFinished:
+		out = d.exited(exitDetail(got))
+	case got.word() == "blocked":
+		out = d.blocked(got)
+	default:
+		return *got, nil
+	}
+	return t, &out
+}
+
+// confirmStarted handles a send hc did not see start. The prompt is never
+// resent, because it may be in. Either claude is working after all, or the
+// turn already came and went (the turn number moved), or this fails.
+func (d *herdrDriver) confirmStarted(sendTurn uint64) herdrOutcome {
+	giveUp := time.Now().Add(30 * d.timing.pause)
 	for {
-		t, err := d.hc.get(d.ctx, d.terminal)
+		t, bad := d.look()
 		switch {
-		case hcKind(err) == hcKindNotFound:
-			return d.exited(err.Error())
-		case err != nil:
-		case t.State == hcStateFinished:
-			return d.exited(exitDetail(t))
+		case bad != nil:
+			return *bad
 		case t.word() == "working":
-			return d.await(deadline)
-		case t.word() == "blocked":
-			return d.blocked(t)
+			return d.await()
 		case t.Turn > sendTurn && (t.word() == "done" || t.word() == "idle"):
 			return herdrDone(t.word())
 		}
-		if time.Now().After(giveUp) || !d.sleep(d.timing.startPoll) {
+		if time.Now().After(giveUp) || !d.sleep(d.timing.pause) {
 			return herdrFailed("", "claude did not start working on the prompt (a local command, or the paste was "+
 				"not submitted); check with `hc read %s --lines 200`", d.terminal)
 		}
@@ -268,9 +292,11 @@ func (d *herdrDriver) confirmStarted(sendTurn uint64, deadline time.Time) herdrO
 func (d *herdrDriver) expired() herdrOutcome {
 	ctx, cancel := context.WithTimeout(d.ctx, hcCallTimeout)
 	defer cancel()
-	var result hcInterruptResult
+	var result struct {
+		Outcome string `json:"outcome"` // stopped, exited, still_working or unknown
+	}
 	outcome := ""
-	if err := d.hc.call(ctx, "terminal.interrupt", hcTargetParams{Terminal: d.terminal}, &result); err != nil {
+	if err := d.hc.call(ctx, "terminal.interrupt", hcParams{"terminal": d.terminal}, &result); err != nil {
 		outcome = "interrupt failed: " + err.Error()
 	} else {
 		outcome = "outcome: " + result.Outcome
@@ -288,8 +314,8 @@ func (d *herdrDriver) exited(why string) herdrOutcome {
 	return out
 }
 
-func (d *herdrDriver) waitSlice(deadline time.Time) time.Duration {
-	left := d.turnLeft(deadline)
+func (d *herdrDriver) waitSlice() time.Duration {
+	left := d.turnLeft()
 	if _, waiting := d.waits.elapsed(); waiting {
 		// The limit stands still, however little of it is left.
 		left = d.timing.checkIn
@@ -300,13 +326,12 @@ func (d *herdrDriver) waitSlice(deadline time.Time) time.Duration {
 // turnLeft is what remains of the turn limit. The time the agent waited on
 // operator questions during this turn does not count against it, as it does
 // not against the engine's own timeout (enforceTimeout).
-func (d *herdrDriver) turnLeft(deadline time.Time) time.Duration {
+func (d *herdrDriver) turnLeft() time.Duration {
 	waited, _ := d.waits.elapsed()
-	return time.Until(deadline.Add(waited - d.blockedBefore))
+	return time.Until(d.deadline.Add(waited - d.blockedBefore))
 }
 
-// positiveSeconds is a wait timeout as hc takes it. Never zero, which would
-// be dropped from the request and mean hc's default.
+// positiveSeconds is a wait timeout as hc takes it. Zero means hc's default.
 func positiveSeconds(d time.Duration) float64 {
 	return max(d, time.Millisecond).Seconds()
 }
@@ -326,7 +351,7 @@ func (d *herdrDriver) settle() {
 	for {
 		d.pollTranscript()
 		d.trMu.Lock()
-		settled := d.final && time.Since(d.lastRecord) >= d.timing.settleQuiet
+		settled := d.final && time.Since(d.lastRecord) >= d.timing.pause
 		d.trMu.Unlock()
 		if settled || time.Now().After(giveUp) || !d.sleep(min(d.timing.poll, 100*time.Millisecond)) {
 			return
@@ -334,9 +359,9 @@ func (d *herdrDriver) settle() {
 	}
 }
 
-// pollTranscript forwards the conversation records claude has written since
-// the previous poll. The other records are claude's bookkeeping, some of them
-// far larger than the engine's line limit.
+// pollTranscript forwards the new conversation records. The other records are
+// claude's bookkeeping. A record over the engine's line limit would end the
+// engine's reading of the agent, so it is reported instead of sent.
 func (d *herdrDriver) pollTranscript() {
 	d.trMu.Lock()
 	defer d.trMu.Unlock()
@@ -350,13 +375,12 @@ func (d *herdrDriver) pollTranscript() {
 			d.final = false
 		}
 		d.replied = d.replied || info.reply
-		if !info.forward {
-			return
-		}
-		if small, ok := herdrShrinkRecord(record); ok {
-			d.emit(herdrMarkerJSONL, small)
-		} else {
+		switch {
+		case !info.forward:
+		case len(record) > herdrMaxRecordBytes:
 			d.emit(herdrMarkerErr, fmt.Sprintf("a transcript record of %d bytes is too large to show", len(record)))
+		default:
+			d.emit(herdrMarkerJSONL, record)
 		}
 	})
 	if err != nil {

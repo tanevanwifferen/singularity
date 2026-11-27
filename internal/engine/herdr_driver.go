@@ -47,43 +47,33 @@ const herdrBlockedPrefix = "B:"
 const (
 	herdrDefaultPollMS      = 500
 	herdrDefaultTurnTimeout = 30 * time.Minute
-	// herdrCleanupTimeout bounds kill+rm; it must stay under
+	// Cleanup waits at most herdrCreateGrace for a terminal.run in flight,
+	// then at most herdrCleanupTimeout for kill+rm. The sum must stay under
 	// herdrTerminationGrace.
-	herdrCleanupTimeout = 8 * time.Second
+	herdrCreateGrace    = 3 * time.Second
+	herdrCleanupTimeout = 6 * time.Second
 )
 
 // herdrTimings are the driver's waits. Tests shorten them.
 type herdrTimings struct {
-	turn         time.Duration // limit for one prompt's turn
-	poll         time.Duration // transcript tail
-	watch        time.Duration // liveness check between turns
-	checkIn      time.Duration // longest single wait call
-	start        time.Duration // claude becoming ready
-	startPoll    time.Duration // between looks at a starting claude
-	trustPause   time.Duration // before each key press in the trust dialog
-	trustGrace   time.Duration // the trust dialog closing, from first sight
-	settleQuiet  time.Duration // transcript silence after the final reply
-	settleCap    time.Duration // longest wait for the final reply
-	steerRetry   time.Duration // between tries to type a refused follow-up
-	steerGrace   time.Duration // claude starting a follow-up it queued
-	startedGrace time.Duration // a send hc did not see start
+	turn      time.Duration // limit for one result
+	poll      time.Duration // transcript tail
+	watch     time.Duration // liveness check between turns
+	checkIn   time.Duration // longest single wait call
+	start     time.Duration // claude becoming ready
+	pause     time.Duration // the basic step between two looks or tries
+	settleCap time.Duration // longest wait for the final reply
 }
 
 func defaultHerdrTimings() herdrTimings {
 	return herdrTimings{
-		turn:         herdrDefaultTurnTimeout,
-		poll:         herdrDefaultPollMS * time.Millisecond,
-		watch:        5 * time.Second,
-		checkIn:      60 * time.Second,
-		start:        120 * time.Second,
-		startPoll:    250 * time.Millisecond,
-		trustPause:   time.Second,
-		trustGrace:   20 * time.Second,
-		settleQuiet:  500 * time.Millisecond,
-		settleCap:    5 * time.Second,
-		steerRetry:   500 * time.Millisecond,
-		steerGrace:   1500 * time.Millisecond,
-		startedGrace: 15 * time.Second,
+		turn:      herdrDefaultTurnTimeout,
+		poll:      herdrDefaultPollMS * time.Millisecond,
+		watch:     5 * time.Second,
+		checkIn:   60 * time.Second,
+		start:     120 * time.Second,
+		pause:     500 * time.Millisecond,
+		settleCap: 5 * time.Second,
 	}
 }
 
@@ -106,14 +96,17 @@ type herdrDriver struct {
 	outMu sync.Mutex
 	out   *bufio.Writer
 
-	// termMu guards terminal, and is held across terminal.run so that
-	// cleanup cannot miss a terminal that is being created.
+	// termMu guards terminal and unconfirmed, and is held across
+	// terminal.run so that cleanup cannot miss a terminal being created.
 	termMu   sync.Mutex
 	terminal string // hc address; empty until created
+	// unconfirmed: terminal.run got no reply, so a terminal may exist.
+	unconfirmed bool
 
 	inbox *herdrInbox
-	// The turn limit does not count the time in waits since blockedBefore
-	// (turnLeft); the latter is the turn loop's own.
+	// deadline is that of the result in progress, the turn loop's own. It
+	// does not count the time in waits since blockedBefore (turnLeft).
+	deadline      time.Time
 	waits         herdrBlockClock
 	blockedBefore time.Duration
 
@@ -311,16 +304,22 @@ func (d *herdrDriver) cleanup() {
 		d.shuttingDown.Store(true)
 		d.cancel()
 		d.termMu.Lock()
-		terminal := d.terminal
+		terminal, unconfirmed := d.terminal, d.unconfirmed
 		d.termMu.Unlock()
-		if terminal == "" {
+		if terminal == "" && !unconfirmed {
 			return
 		}
 		// d.ctx is cancelled; bounded so that a stuck core cannot hold the
 		// driver past Agent.kill's grace period.
 		ctx, cancel := context.WithTimeout(context.Background(), herdrCleanupTimeout)
 		defer cancel()
-		if err := d.hc.destroy(ctx, terminal); err != nil {
+		var err error
+		if terminal != "" {
+			err = d.hc.destroy(ctx, terminal)
+		} else {
+			err = d.destroyOwn(ctx)
+		}
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "herdr-driver: cleanup: %v\n", err)
 		}
 	})

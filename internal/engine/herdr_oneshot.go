@@ -17,30 +17,12 @@ import (
 // fast rather than sit on herdrDefaultTurnTimeout's 30 minutes.
 const herdrOneshotTimeoutMS = 2 * 60 * 1000
 
-// RunHerdrOneshot implements the `singularity herdr-oneshot <prompt>`
-// subcommand: herdrBackend.OneShotCommand's answer to "how does a backend
-// whose only launch path is an interactive claude in an hc terminal serve the
-// prompt-in/text-out calls internal/oneshot needs" (commit messages, MR
-// titles, the smart-router classifier).
+// RunHerdrOneshot implements `singularity herdr-oneshot <prompt>`, the
+// herdr backend's OneShotCommand. It runs the driver for one turn and reads
+// its markers with the backend's own parser.
 //
-// It is a thin wrapper around `singularity herdr-driver`, not a second
-// implementation of the hc terminal and transcript handling: it spawns
-// the driver exactly as herdrBackend.Args does, feeds it the one task line
-// the driver's relay loop expects, and decodes its marker-protocol stdout
-// with the same parseLine the interactive backend uses — so a one-shot call
-// gets the driver's tested start, wait and transcript logic for free instead
-// of a second, unverified way to get an answer out of claude.
-// Reading it as a subprocess rather than calling the driver in-process keeps
-// this on the same footing as every other OneShotCommand: one exec, whole
-// stdout captured, no hc state leaked into the daemon's own process if
-// something in the driver ever panics or hangs.
-//
-// oneshot.Run SIGKILLs this process when its timeout passes. The driver then
-// fails to write its next line and removes its terminal; the reaper
-// (herdr_reap.go) covers the rest.
-//
-// It is spawned by oneshot.Run through herdrBackend.OneShotCommand, not by
-// users.
+// oneshot.Run SIGKILLs this process at its timeout. The driver then cannot
+// write its next line and removes its terminal; the reaper covers the rest.
 func RunHerdrOneshot(args []string) int {
 	fs := flag.NewFlagSet("herdr-oneshot", flag.ContinueOnError)
 	timeoutMS := fs.Int("timeout-ms", herdrOneshotTimeoutMS, "bound on the single turn this runs")

@@ -14,29 +14,15 @@ import (
 	"time"
 )
 
-// herdrBackend drives an interactive `claude` session in a terminal of herdr
-// core (`hc`, "terminals that stay alive"), instead of shelling out to
-// `claude --print`.
+// herdrBackend drives an interactive claude in a herdr core (`hc`) terminal,
+// because `claude --print` is refused on Claude Max auth. claude reports its
+// state to hc, so the end of a turn is not guessed from rendered text.
 //
-// Why this exists: `claude --print` (the mode ClaudeBackend and PiBackend's
-// unattended/one-shot paths rely on) is rejected outright on a Claude Max
-// subscription — only API/enterprise auth is allowed to use headless print
-// mode. The interactive CLI has no such restriction.
-//
-// Why hc rather than a bare multiplexer: raw terminal output is only bytes, so
-// "the turn is done" would be guessed from rendered text. claude reports its
-// own state to hc (idle/working/done/blocked/error, and a turn counter), so
-// hc's send-and-wait is a real completion signal.
-//
-// Mechanics: Args returns a `singularity herdr-driver …` invocation
-// (Binary/Args are one exec, per the Backend contract). That driver
-// (herdr_driver.go, herdr_turn.go) owns one hc terminal and the claude
-// session in it, talks to hc through its API (herdr_hc.go), takes text and
-// tool events from claude's transcript (herdr_transcript.go), and speaks a
-// small base64 marker protocol on stdout that ParseEvent below reads back.
+// Args invokes `singularity herdr-driver` (herdr_driver.go), which owns the
+// terminal, takes output from claude's transcript (herdr_transcript.go) and
+// prints the base64 marker lines that ParseEvent reads.
 type herdrBackend struct {
-	// name is this agent's hc terminal name, unique among live terminals and
-	// so derived from the agent ID (see NewForAgent).
+	// name is the hc terminal name, derived from the agent ID.
 	name string
 
 	// agentID labels the terminal; empty for a backend that never went
@@ -46,24 +32,19 @@ type herdrBackend struct {
 	// labels are further labels for the terminal (see SetLabels).
 	labels map[string]string
 
-	// sessionID is the claude session id this agent is launched with
-	// (`--session-id`), chosen here so the driver knows which transcript
-	// file to tail (see herdr_transcript.go) and so the agent record's
-	// session id is one a human can `claude --resume`.
+	// sessionID is claude's --session-id, chosen here so the driver knows
+	// which transcript to tail.
 	sessionID string
 
-	// launchModel is what Args() resolved and passed to `claude --model`,
-	// echoed back as the BackendSessionInit model since nothing hc reports
-	// confirms it independently.
+	// launchModel is what Args passed to claude, reported at session init:
+	// hc does not confirm it.
 	launchModel string
 
 	// warnings queued by Args, flushed by ParseEvent (mirrors piBackend).
 	warnMu   sync.Mutex
 	warnings []string
 
-	// initOnce guards the one-time BackendSessionInit emission (see
-	// sessionInitEvents); it is the only guard needed since the driver
-	// prints the __SINGL_INIT__ marker itself exactly once.
+	// initOnce guards the one-time BackendSessionInit.
 	initOnce sync.Once
 
 	// turnTimeout overrides herdrDefaultTurnTimeout when the agent has its
@@ -71,21 +52,13 @@ type herdrBackend struct {
 	turnTimeout time.Duration
 }
 
-// NewHerdrBackend returns a Backend that drives an interactive claude CLI
-// session in an hc terminal.
-//
-// The instance it returns carries per-agent state, so it must not be shared
-// between agents — Engine.StartAgent calls NewForAgent on it for exactly that
-// reason (see PerAgentBackend in backend.go). The random name here is the
-// fallback for a backend that never goes through StartAgent.
+// NewHerdrBackend returns the herdr Backend. It carries per-agent state, so
+// StartAgent takes a NewForAgent copy; the random name is for other callers.
 func NewHerdrBackend() Backend {
 	return &herdrBackend{name: "singl-" + randomHex(6), sessionID: newSessionUUID()}
 }
 
-// NewForAgent gives this agent its own herdr backend instance, named after
-// the agent ID. Without it, concurrent agents would share one terminal name,
-// one claude session id, and one initOnce, so the second agent would never
-// report a session init.
+// NewForAgent implements PerAgentBackend.
 func (b *herdrBackend) NewForAgent(agentID string) Backend {
 	return &herdrBackend{name: herdrAgentName(agentID), agentID: agentID, sessionID: newSessionUUID()}
 }
@@ -157,28 +130,20 @@ func (b *herdrBackend) BlockedInput(blocked bool) []byte {
 	return []byte(herdrBlockedPrefix + "0\n")
 }
 
-// herdrTerminationGrace is how long Agent.kill waits, after SIGTERM, for the
-// driver to kill and remove its hc terminal before resorting to SIGKILL (see
-// TerminationGrace and agent_lifecycle.go). It exceeds the driver's own
-// cleanup bound (herdrCleanupTimeout); hc ends claude in about a second.
+// herdrTerminationGrace is how long Agent.kill waits after SIGTERM for the
+// driver to remove its terminal.
 const herdrTerminationGrace = 10 * time.Second
 
-// TerminationGrace makes Agent.kill signal this backend's process politely
-// first. It matters here more than for any other backend: the terminal and
-// the claude inside it are owned by the hc *server*, so a driver that dies
-// without cleaning up leaves a live unsupervised claude behind — and, for a
-// --use-worktree agent, one whose cwd is the worktree kill() is about to
-// delete.
+// TerminationGrace implements GracefulBackend. The hc server owns the
+// terminal, so a driver killed without cleanup leaves claude running.
 func (b *herdrBackend) TerminationGrace() time.Duration { return herdrTerminationGrace }
 
 // Preflight fails when hc, its server or claude is missing, naming the fix.
 // The daemon reports this at startup (internal/daemon/cmd.go).
 func (b *herdrBackend) Preflight() error { return herdrPreflight() }
 
-// Args builds the driver invocation. claude's own flags go after `--`; the
-// driver hands them to hc as argv entries, so no shell is involved anywhere
-// on this path and nothing needs quoting, even though model/effort can
-// originate from the HTTP API.
+// Args builds the driver invocation. claude's flags follow `--` and reach hc
+// as argv entries: no shell, so no quoting.
 func (b *herdrBackend) Args(model, effort string, maxTurns int, allowedTools []string) []string {
 	b.clearWarnings()
 
@@ -254,9 +219,8 @@ func (b *herdrBackend) SetTurnTimeout(d time.Duration) {
 // PostStartCommands is a no-op: effort and tools are launch flags (see Args).
 func (b *herdrBackend) PostStartCommands(_ string) [][]byte { return nil }
 
-// InitialInput and FollowUpInput both just hand text to the driver's stdin.
-// isStreaming is ignored: the driver itself knows whether a turn is running,
-// and types a follow-up into it if so (herdr_turn.go).
+// InitialInput and FollowUpInput write to the driver's stdin. The driver
+// knows itself whether a turn runs, so isStreaming is ignored.
 func (b *herdrBackend) InitialInput(task, _ string) ([]byte, error) { return herdrTaskLine(task), nil }
 
 func (b *herdrBackend) FollowUpInput(message, _ string, _ bool) ([]byte, error) {
@@ -292,20 +256,13 @@ func (b *herdrBackend) takeWarnings() []string {
 	return warnings
 }
 
-// OneShotCommand runs a cheap one-shot prompt in a throwaway hc terminal
-// (herdr_oneshot.go), not through `claude --print` and not through pi: print
-// mode is refused on the Max-plan auth this backend exists for. `hc exec`
-// does not change that, since it runs a program without a terminal, which for
-// claude means print mode.
+// OneShotCommand uses a throwaway hc terminal (herdr_oneshot.go). `hc exec`
+// has no terminal, which for claude means print mode.
 func (b *herdrBackend) OneShotCommand(prompt string) (string, []string) {
 	return b.Binary(), []string{"herdr-oneshot", prompt}
 }
 
-// ParseEvent parses one line from the driver's stdout: the one-time
-// __SINGL_INIT__ marker carrying the terminal address, a __SINGL_STATE__
-// marker carrying the base64 JSON that ended a turn, a __SINGL_JSONL__ marker
-// carrying one base64 record of claude's session transcript, a __SINGL_ERR__
-// marker carrying a driver-level error, or (harmlessly) anything else.
+// ParseEvent parses one marker line from the driver; other lines are ignored.
 func (b *herdrBackend) ParseEvent(line []byte) ([]*BackendEvent, error) {
 	events := b.parseLine(string(line))
 	warnings := b.takeWarnings()
@@ -380,9 +337,8 @@ func resultEventFromState(raw string) *BackendEvent {
 	return &BackendEvent{Kind: BackendResult, IsResultError: true, Content: msg}
 }
 
-// sessionInitEvents emits the one-time BackendSessionInit for this agent.
-// terminal is the driver's __SINGL_INIT__ payload: the hc terminal running
-// this agent's claude, so a human can find it (`hc attach <terminal>`).
+// sessionInitEvents emits BackendSessionInit once. terminal is the hc
+// address, for `hc attach`.
 func (b *herdrBackend) sessionInitEvents(terminal string) []*BackendEvent {
 	var events []*BackendEvent
 	b.initOnce.Do(func() {

@@ -4,6 +4,7 @@ package engine
 // herdr_turn_test.go.
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -126,10 +127,10 @@ func TestHerdrDriverNeverConfirmsNo(t *testing.T) {
 	f.reply("terminal.read", 0, "read.trust_no")
 	var out syncBuffer
 	d := newTestDriver(t, f, &out)
-	d.timing.trustGrace = 200 * time.Millisecond
+	d.timing.start = 500 * time.Millisecond
 	err := d.start()
 	d.cleanup()
-	if err == nil || !strings.Contains(err.Error(), "blocked at startup") || !strings.Contains(err.Error(), "No, exit") {
+	if err == nil || !strings.Contains(err.Error(), "permission: trust this folder") || !strings.Contains(err.Error(), "No, exit") {
 		t.Fatalf("start() = %v, want a blocked error showing the screen", err)
 	}
 	if got := pressed(f); !strings.HasPrefix(got, "down") || strings.Contains(got, "enter") {
@@ -165,7 +166,6 @@ func TestHerdrDriverStartFailures(t *testing.T) {
 			tc.arrange(f)
 			var out syncBuffer
 			d := newTestDriver(t, f, &out)
-			d.timing.trustGrace = 100 * time.Millisecond
 			d.timing.start = 800 * time.Millisecond
 
 			err := d.start()
@@ -281,6 +281,70 @@ func TestHerdrDriverToleratesTransientLivenessErrors(t *testing.T) {
 	_ = pw.Close()
 	if code := <-done; code != 0 {
 		t.Fatalf("run() = %d, want 0", code)
+	}
+}
+
+// A terminal.run without a reply may have created the terminal: cleanup finds
+// it by this driver's pid, and touches no other.
+func TestHerdrDriverRemovesTerminalWhenRunGetsNoReply(t *testing.T) {
+	f := newHCFake(t)
+	f.replyRaw("terminal.run", 0, "")
+	f.replyRaw("terminal.list", 2, ownList(t))
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	if code := d.run(strings.NewReader("")); code != 1 {
+		t.Fatalf("run() = %d, want 1", code)
+	}
+	f.assertDestroyed("t-mine")
+	assertOnlyTouched(t, f, "t-mine")
+}
+
+// A SIGTERM during a hanging terminal.run must leave time to clean up before
+// the SIGKILL.
+func TestHerdrDriverCleanupDuringCreate(t *testing.T) {
+	if herdrCreateGrace+herdrCleanupTimeout >= herdrTerminationGrace {
+		t.Fatal("cleanup can take longer than the termination grace")
+	}
+	f := newHCFake(t)
+	f.hook("terminal.run", 1, "exec sleep 60")
+	f.replyRaw("terminal.list", 2, ownList(t))
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	done := make(chan int, 1)
+	go func() { done <- d.run(strings.NewReader("")) }()
+	waitUntil(t, "terminal.run", func() bool { return len(f.calls("terminal.run")) > 0 })
+
+	start := time.Now()
+	d.cleanup()
+	if took := time.Since(start); took >= herdrTerminationGrace {
+		t.Errorf("cleanup took %s, longer than the grace period", took)
+	}
+	<-done
+	f.assertDestroyed("t-mine")
+}
+
+// ownList holds this process's terminal beside another live driver's.
+func ownList(t *testing.T) string {
+	t.Helper()
+	labels := func(pid int) map[string]string {
+		return map[string]string{"singl": "1", "singl.host": testHost(t), "singl.driver": strconv.Itoa(pid)}
+	}
+	out, err := json.Marshal(map[string]any{"id": 1, "jsonrpc": "2.0", "result": map[string]any{"terminals": []any{
+		map[string]any{"address": "t-mine", "state": "live", "labels": labels(os.Getpid())},
+		map[string]any{"address": "t-other", "state": "live", "labels": labels(liveDriverPID(t))},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func assertOnlyTouched(t *testing.T, f *hcFake, terminal string) {
+	t.Helper()
+	for _, c := range f.calls("") {
+		if target, ok := c.Params["terminal"]; ok && target != terminal {
+			t.Errorf("%s touched %v", c.Method, target)
+		}
 	}
 }
 

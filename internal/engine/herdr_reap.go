@@ -56,7 +56,7 @@ func herdrTerminalLabels(extra map[string]string, name, cwd, host string, pid in
 func ReapHerdrOrphans(ctx context.Context) (int, error) {
 	bin, err := resolveHCBinary(configuredHCBinary())
 	if err != nil {
-		return 0, err
+		return 0, nil // no hc, so no terminals; the preflight reports it
 	}
 	host, err := os.Hostname()
 	if err != nil {
@@ -66,8 +66,10 @@ func ReapHerdrOrphans(ctx context.Context) (int, error) {
 }
 
 func (c hcClient) reapOrphans(ctx context.Context, host string, alive func(pid int) bool) (int, error) {
-	var list hcListResult
-	params := hcListParams{Labels: map[string]string{herdrLabelMark: "1"}, All: true}
+	var list struct {
+		Terminals []hcTerminal `json:"terminals"`
+	}
+	params := hcParams{"labels": map[string]string{herdrLabelMark: "1"}, "all": true}
 	if err := c.call(ctx, "terminal.list", params, &list); err != nil {
 		return 0, err
 	}
@@ -93,6 +95,17 @@ func (c hcClient) reapOrphans(ctx context.Context, host string, alive func(pid i
 	return reaped, errors.Join(errs...)
 }
 
+// destroyOwn removes the terminal this driver created but never learned the
+// address of: the reaper's selection, with every other driver left alone.
+func (d *herdrDriver) destroyOwn(ctx context.Context) error {
+	host, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("hostname: %w", err)
+	}
+	_, err = d.hc.reapOrphans(ctx, host, func(pid int) bool { return pid != os.Getpid() })
+	return err
+}
+
 // destroy ends a terminal's program and removes the terminal. One that is
 // already gone is success.
 func (c hcClient) destroy(ctx context.Context, terminal string) error {
@@ -105,7 +118,7 @@ func (c hcClient) destroy(ctx context.Context, terminal string) error {
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		target := hcTargetParams{Terminal: terminal}
+		target := hcParams{"terminal": terminal}
 		killErr := c.call(ctx, "terminal.kill", target, nil)
 		if hcKind(killErr) == hcKindNotFound {
 			return nil

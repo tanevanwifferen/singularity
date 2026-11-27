@@ -282,6 +282,28 @@ func TestReapHerdrOrphansOnlyReapsOrphans(t *testing.T) {
 	f.assertDestroyed("t-orphan")
 }
 
+// The daemon reaps at every start: without hc there is nothing to say, and a
+// missing claude does not matter.
+func TestReapHerdrOrphansNeedsOnlyHC(t *testing.T) {
+	t.Run("no hc", func(t *testing.T) {
+		newHCFake(t)
+		t.Setenv("PATH", t.TempDir())
+		if n, err := ReapHerdrOrphans(context.Background()); n != 0 || err != nil {
+			t.Errorf("reaped %d, %v; want 0, nil", n, err)
+		}
+	})
+	t.Run("no claude", func(t *testing.T) {
+		f := newHCFake(t)
+		if err := os.Remove(f.claude); err != nil {
+			t.Fatal(err)
+		}
+		f.replyRaw("terminal.list", 0, reapList(t, testHost(t)))
+		if n, err := ReapHerdrOrphans(context.Background()); n != 1 || err != nil {
+			t.Errorf("reaped %d, %v; want 1", n, err)
+		}
+	})
+}
+
 func TestHerdrDriverAlive(t *testing.T) {
 	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
 		t.Skip("needs /proc")
@@ -336,30 +358,6 @@ func TestHerdrClassifyRecord(t *testing.T) {
 		if got := herdrClassifyRecord(record); got != want {
 			t.Errorf("classify(%s) = %+v, want %+v", record, got, want)
 		}
-	}
-}
-
-// The engine stops reading an agent at a line over 1MiB.
-func TestHerdrShrinkRecord(t *testing.T) {
-	if got, ok := herdrShrinkRecord(userRecord); !ok || got != userRecord {
-		t.Error("a small record was changed")
-	}
-	huge, err := json.Marshal(map[string]any{"type": "user", "n": 12345678901234567, "message": map[string]any{
-		"content": []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_9", "content": strings.Repeat("é", 1<<20)}},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	small, ok := herdrShrinkRecord(string(huge))
-	if !ok || len(small) > herdrMaxRecordBytes {
-		t.Fatalf("ok=%v len=%d", ok, len(small))
-	}
-	events := herdrTranscriptEvents(small)
-	if len(events) != 1 || events[0].ToolID != "toolu_9" || !strings.HasSuffix(events[0].Content, "[cut by singularity]") {
-		t.Errorf("events after cutting = %d %v", len(events), events[0].ToolID)
-	}
-	if !strings.Contains(small, "12345678901234567") {
-		t.Error("a number lost precision")
 	}
 }
 

@@ -560,12 +560,15 @@ multiplexer, which singularity no longer uses). What to know:
 
 - **requirements.** On the daemon's PATH: `claude`, and herdr core as `hc`, else
   `herdr-core`; override with `"ai": {"herdr_binary": "/path/to/hc"}` in
-  `~/.config/singularity/config.json`. hc starts its server by itself when none runs
-  (so the daemon's startup check may start it). The daemon logs a startup warning when
-  the backend is not ready (also when the default provider is claude or pi, for
+  `~/.config/singularity/config.json`. The daemon logs a startup warning when the
+  backend is not ready (also when the default provider is claude or pi, for
   `--backend herdr`). An agent spawned then goes to `error` with the reason in its
   output. For the server the message names the fix: `hc server start` when it cannot
   be reached or started, `hc update` on a protocol generation mismatch.
+- **the daemon starts hc.** hc starts its server on first use, and the server stays
+  up. Where hc is installed, every daemon start uses it (the startup check and the
+  orphan reaping), also with provider claude or pi. So a stopped server alone gives
+  no warning: it is started. `hc server status` would start it too.
 - **finding terminals.** The agent output shows `hc terminal: t14 (attach: hc attach
   t14)`. Terminals are named `singl-<agent id>` and labelled `singl=1`,
   `singl.agent`, `singl.workdir`, `singl.host`, `singl.driver` (owning process),
@@ -574,14 +577,14 @@ multiplexer, which singularity no longer uses). What to know:
 - **lifetime.** The terminal is killed and removed when the agent's process ends: on
   `agents remove`, terminate, timeout, daemon stop, a failed start, or claude exiting
   or the terminal being killed by hand (the agent then goes to `error`; noticed within
-  about 5s). Terminals left by a SIGKILLed driver are reaped at daemon start and before
-  each herdr spawn. Only terminals on this machine with `singl=1` whose
-  `singl.driver` process is gone are touched, never any other.
+  about 5s). Terminals left by a SIGKILLed driver are reaped at daemon start (this
+  needs hc, not claude) and before each herdr spawn. Only terminals on this machine
+  with `singl=1` whose `singl.driver` process is gone are touched, never any other.
 - **output** comes from claude's own session transcript, not from the terminal. The
   driver launches claude with a `--session-id` it chose and tails
   `~/.claude/projects/*/<session>.jsonl` while the turn runs, so `agents output`
   carries the same `text`/`tool_use`/`tool_result` entries the claude backend
-  produces, live (every ~500ms; strings in a record over 700KB are cut). The agent
+  produces, live (every ~500ms; a record over 700KB is not shown, and an error entry says so). The agent
   record's session id is that claude session, so `claude --resume <id>` reopens it by
   hand. There is no screen fallback: a turn with no reply in the transcript shows an
   error entry that names `hc read <t> --lines 200`.
@@ -598,17 +601,26 @@ multiplexer, which singularity no longer uses). What to know:
   that turn at once (hc waits about 3s of quiet, longer while a person who attached
   has an unfinished draft); claude takes it at its next step. A message that arrives
   when claude is not working (before the turn started or as it ended) is not typed
-  then; it runs as the next prompt. Either way the turn reports **one** result,
-  covering every follow-up that arrived before it. A follow-up after the result
-  starts a new turn. If hc gives no answer for a follow-up, an error entry says so and
-  it is not sent again.
-- **turn limit** is the agent's `--timeout`, else 30 minutes, per prompt. At the
-  limit the driver interrupts claude (esc) and the turn fails. Time spent waiting
-  for answers to `ask_questions` does not count. (`--timeout` also stays the limit
-  for the whole agent, as on every backend.)
+  then; it runs as the next prompt. A turn that succeeds reports **one** result,
+  which also covers each follow-up that arrived before the driver reported it. A
+  later follow-up starts a new turn. If hc gives no answer for a follow-up, an error
+  entry says so and it is not sent again.
+- **failed turn.** A follow-up that was not yet typed into claude does not run; an
+  error entry says `follow-up not delivered` and quotes its start. One that the
+  daemon accepted just before it saw the failure gets its own failed result with the
+  same text. After a failed turn the driver sends claude no more prompts, so no
+  later success can complete the agent or merge its worktree. This is also true for
+  a soft-closed (`agents kill`) agent: its next input ends in `error`.
+- **turn limit** is the agent's `--timeout`, else 30 minutes, for each result: a
+  prompt, the follow-ups it covers, and any more work claude does before the result
+  (also work that a person types into the attached terminal) share it. At the limit
+  the driver interrupts claude (esc) and the turn fails. Time spent waiting for
+  answers to `ask_questions` does not count. (`--timeout` also stays the limit for
+  the whole agent, as on every backend.)
 - **blocked.** A claude that stops at a permission prompt or a dialog of its own ends
   the turn as `error` (not so for `ask_questions`, see step 3, which waits; claude's
-  own `AskUserQuestion` is switched off for it); the message names `hc attach <t>`. The terminal stays while the
+  own `AskUserQuestion` is switched off for it); the message names `hc attach <t>`.
+  The terminal stays while the
   agent's process does, but an `error` agent takes no more `agents input`: use
   `agents resume` for a new agent.
 - `--max-turns` has no effect (a warning says so): interactive claude has no turn cap.

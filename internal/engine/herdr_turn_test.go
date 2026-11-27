@@ -3,6 +3,7 @@ package engine
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -227,6 +228,70 @@ func TestHerdrDriverInterruptsTurnPastItsLimit(t *testing.T) {
 	}
 }
 
+// The engine stops reading an agent at a line over 1MiB.
+func TestHerdrDriverReportsOversizedRecord(t *testing.T) {
+	f := newHCFake(t)
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	big := filepath.Join(f.dir, "big")
+	f.write("big", assistantText(strings.Repeat("x", herdrMaxRecordBytes))+"\n", 0o600)
+	f.hook("terminal.send", 1, "cat '"+big+"' >> '"+transcriptPath(t, d)+"'\n"+writes(t, d, assistantText("short")))
+	runTurns(t, d, 0, "go")
+
+	if got := payloadsOf(t, out.String(), herdrMarkerJSONL); len(got) != 1 || !strings.Contains(got[0], "short") {
+		t.Errorf("forwarded %d records", len(got))
+	}
+	if errs := payloadsOf(t, out.String(), herdrMarkerErr); len(errs) != 1 || !strings.Contains(errs[0], "too large to show") {
+		t.Errorf("errors = %q", errs)
+	}
+}
+
+// A check-in that comes back at once must not become a loop of `hc connect`
+// processes.
+func TestHerdrDriverPacesEarlyCheckIns(t *testing.T) {
+	f := newHCFake(t)
+	f.reply("terminal.send", 0, "send.wait_checkin")
+	f.reply("terminal.wait", 0, "wait.timeout_checkin")
+	f.reply("terminal.wait", 1, "wait.done") // startup
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	d.timing.pause = 200 * time.Millisecond
+	d.timing.turn = 700 * time.Millisecond
+
+	runTurns(t, d, 0, "go")
+
+	if s := oneState(t, out.String()); s.OK {
+		t.Errorf("state = %+v, want the turn limit", s)
+	}
+	// Startup, then at most one per pause within the limit.
+	if n := len(f.calls("terminal.wait")); n < 2 || n > 5 {
+		t.Errorf("terminal.wait called %d times, want 2..5", n)
+	}
+}
+
+// claude working again after "done" (a person typing in the terminal) stays
+// under the same limit.
+func TestHerdrDriverKeepsOneLimitPerResult(t *testing.T) {
+	f := newHCFake(t)
+	f.reply("terminal.get", 0, "get.working")
+	f.reply("terminal.get", 1, "get.idle") // startup
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	d.timing.turn = 1500 * time.Millisecond
+
+	done := make(chan int, 1)
+	go func() { done <- d.run(taskLines("go")) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		d.cleanup()
+		t.Fatal("the result never came: each new wait got a new limit")
+	}
+	if s := oneState(t, out.String()); s.OK || !strings.Contains(s.Error, "turn exceeded 1.5s; interrupted") {
+		t.Errorf("state = %+v", s)
+	}
+}
+
 // session is a driver fed one prompt at a time through a pipe.
 type session struct {
 	t     *testing.T
@@ -348,6 +413,47 @@ func TestHerdrDriverRefusedFollowUpRunsUnderSameResult(t *testing.T) {
 	}
 	if got := oneState(t, out.String()); !got.OK {
 		t.Errorf("state = %+v", got)
+	}
+}
+
+// After a failed turn no follow-up may run: a success would complete the
+// failed agent in the engine and merge its worktree.
+func TestHerdrDriverFailedTurnRunsNoFollowUp(t *testing.T) {
+	f := newHCFake(t)
+	f.reply("steer", 0, "error.send_status_mismatch") // stays queued
+	wait := fixtureResult(t, "wait.done")
+	wait["status"] = "error"
+	f.replyRaw("terminal.send", 1, fixtureWith(t, "send.wait_done", map[string]any{"wait": wait}))
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	s, release := steerSession(t, f, d)
+	s.send("second")
+	s.send("third")
+	waitUntil(t, "a refused try", func() bool { return len(f.calls("terminal.send")) >= 2 })
+	release()
+	waitUntil(t, "the result", func() bool { return len(states(t, out.String())) == 1 })
+
+	errs := strings.Join(payloadsOf(t, out.String(), herdrMarkerErr), "\n")
+	for _, want := range []string{`not delivered, because the turn failed: "second"`, `"third"`} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("errors %q lack %q", errs, want)
+		}
+	}
+	if got := oneState(t, out.String()); got.OK {
+		t.Errorf("state = %+v, want the failure", got)
+	}
+
+	// One that arrives after the result gets a failure, never a success.
+	s.send("too late")
+	waitUntil(t, "its result", func() bool { return len(states(t, out.String())) == 2 })
+	s.end()
+	if got := states(t, out.String())[1]; got.OK || !strings.Contains(got.Error, `"too late"`) {
+		t.Errorf("late result = %+v", got)
+	}
+	for _, c := range f.calls("terminal.send") {
+		if c.Params["wait"] == true && c.Params["text"] != "first" {
+			t.Errorf("%q ran as a turn after the failure", c.Params["text"])
+		}
 	}
 }
 

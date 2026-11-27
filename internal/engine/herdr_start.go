@@ -87,9 +87,11 @@ func (d *herdrDriver) createTerminal(params hcRunParams) error {
 		return fmt.Errorf("shutting down")
 	}
 	// Not d.ctx: cancelling mid-request could create a terminal whose
-	// address is never learned.
+	// address is never learned. A shutdown gives the reply a short while.
 	ctx, cancel := context.WithTimeout(context.Background(), hcCallTimeout)
 	defer cancel()
+	stop := context.AfterFunc(d.ctx, func() { time.AfterFunc(herdrCreateGrace, cancel) })
+	defer stop()
 	var created hcTerminal
 	err := d.hc.call(ctx, "terminal.run", params, &created)
 	if hcKind(err) == hcKindNameTaken {
@@ -97,12 +99,15 @@ func (d *herdrDriver) createTerminal(params hcRunParams) error {
 		err = d.hc.call(ctx, "terminal.run", params, &created)
 	}
 	if err != nil {
+		// An error from hc means no terminal. No reply proves nothing.
+		d.unconfirmed = hcKind(err) == ""
 		if hcKind(err) == hcKindUnavailable {
 			return fmt.Errorf("herdr core server is not reachable (%w): start it with `%s server start`", err, d.hc.bin)
 		}
 		return fmt.Errorf("start claude in an hc terminal: %w", err)
 	}
 	if created.Address == "" {
+		d.unconfirmed = true
 		return fmt.Errorf("hc terminal.run returned no address")
 	}
 	d.terminal = created.Address
@@ -114,14 +119,13 @@ func (d *herdrDriver) createTerminal(params hcRunParams) error {
 // start.
 func (d *herdrDriver) waitReady() error {
 	deadline := time.Now().Add(d.timing.start)
-	var trustSeen time.Time
 	for {
 		// wait returns once claude reports a status that is not "working".
 		// Right after the dialog it can return with no status at all, so
 		// get is what decides.
 		ctx, cancel := context.WithTimeout(d.ctx, hcCallTimeout)
-		waitParams := hcTargetParams{Terminal: d.terminal, Timeout: positiveSeconds(min(time.Until(deadline), 10*time.Second))}
-		werr := d.hc.call(ctx, "terminal.wait", waitParams, nil)
+		werr := d.hc.call(ctx, "terminal.wait", hcParams{
+			"terminal": d.terminal, "timeout": positiveSeconds(min(time.Until(deadline), 10*time.Second))}, nil)
 		cancel()
 		t, err := d.hc.get(d.ctx, d.terminal)
 		if err != nil {
@@ -136,11 +140,7 @@ func (d *herdrDriver) waitReady() error {
 		case "error":
 			return fmt.Errorf("claude reports an error at startup (%s)%s", t.Status.describe(), d.screenTail())
 		case "blocked":
-			trust := t.Status.Kind != nil && *t.Status.Kind == "permission" && strings.Contains(t.Status.Msg, "trust")
-			if trustSeen.IsZero() {
-				trustSeen = time.Now()
-			}
-			if !trust || time.Since(trustSeen) > d.timing.trustGrace {
+			if t.Status.Kind == nil || *t.Status.Kind != "permission" || !strings.Contains(t.Status.Msg, "trust") {
 				return fmt.Errorf("claude is blocked at startup (%s)%s", t.Status.describe(), d.screenTail())
 			}
 			if err := d.answerTrust(); err != nil {
@@ -148,10 +148,10 @@ func (d *herdrDriver) waitReady() error {
 			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("claude was not ready within %s (status %q, last wait error: %v)%s",
-				d.timing.start, t.word(), werr, d.screenTail())
+			return fmt.Errorf("claude was not ready within %s (status %q: %s, last wait error: %v)%s",
+				d.timing.start, t.word(), t.Status.describe(), werr, d.screenTail())
 		}
-		if !d.sleep(d.timing.startPoll) {
+		if !d.sleep(d.timing.pause) {
 			return fmt.Errorf("shutting down")
 		}
 	}
@@ -162,13 +162,13 @@ func (d *herdrDriver) waitReady() error {
 // exit", and claude drops keys that arrive as the dialog appears (seen with
 // both keys of a "down enter" sent at once), so enter is never pressed blind.
 func (d *herdrDriver) answerTrust() error {
-	if !d.sleep(d.timing.trustPause) {
+	if !d.sleep(2 * d.timing.pause) {
 		return fmt.Errorf("shutting down")
 	}
 	ctx, cancel := context.WithTimeout(d.ctx, hcCallTimeout)
 	defer cancel()
 	var screen hcReadResult
-	if err := d.hc.call(ctx, "terminal.read", hcTargetParams{Terminal: d.terminal}, &screen); err != nil {
+	if err := d.hc.call(ctx, "terminal.read", hcParams{"terminal": d.terminal}, &screen); err != nil {
 		return err
 	}
 	key := "down"
@@ -177,7 +177,7 @@ func (d *herdrDriver) answerTrust() error {
 			key = "enter"
 		}
 	}
-	return d.hc.call(ctx, "terminal.keys", hcTargetParams{Terminal: d.terminal, Keys: []string{key}}, nil)
+	return d.hc.call(ctx, "terminal.keys", hcParams{"terminal": d.terminal, "keys": []string{key}}, nil)
 }
 
 // screenTail is the end of the terminal's screen, for an error message. Only
@@ -186,7 +186,7 @@ func (d *herdrDriver) screenTail() string {
 	ctx, cancel := context.WithTimeout(d.ctx, 10*time.Second)
 	defer cancel()
 	var read hcReadResult
-	if err := d.hc.call(ctx, "terminal.read", hcTargetParams{Terminal: d.terminal, Lines: 40}, &read); err != nil {
+	if err := d.hc.call(ctx, "terminal.read", hcParams{"terminal": d.terminal, "lines": 40}, &read); err != nil {
 		return ""
 	}
 	lines := strings.Split(strings.TrimSpace(read.Text), "\n")

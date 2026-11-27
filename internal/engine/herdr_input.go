@@ -15,10 +15,10 @@ import (
 	"time"
 )
 
-// herdrInbox queues the prompts read from stdin. It is unbounded: any fixed
-// capacity can fill, and then the engine's write to the driver's stdin (made
-// while serving an API request) blocks for the rest of the turn. It has one
-// consumer at a time: the turn loop between turns, the steerer during one.
+// herdrInbox queues the prompts read from stdin. It is unbounded, because
+// with a full queue the engine's write to stdin (made while serving an API
+// request) blocks. It has one consumer at a time: the turn loop between
+// turns, the steerer during one.
 type herdrInbox struct {
 	mu    sync.Mutex
 	queue []string
@@ -40,71 +40,70 @@ func (q *herdrInbox) push(text string) {
 	}
 }
 
-func (q *herdrInbox) pushFront(text string) {
-	q.mu.Lock()
-	q.queue = append([]string{text}, q.queue...)
-	q.mu.Unlock()
-}
-
-func (q *herdrInbox) tryPop() (string, bool) {
+func (q *herdrInbox) peek() (string, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.queue) == 0 {
 		return "", false
 	}
-	text := q.queue[0]
-	q.queue = q.queue[1:]
-	return text, true
+	return q.queue[0], true
 }
 
-// next blocks for a prompt; false once stdin is at EOF and all are taken.
-func (q *herdrInbox) next() (string, bool) {
-	for {
-		if text, ok := q.tryPop(); ok {
-			return text, true
-		}
-		select {
-		case <-q.ready:
-		case <-q.eof:
-			return q.tryPop()
-		}
+func (q *herdrInbox) take() (string, bool) {
+	text, ok := q.peek()
+	if ok {
+		q.mu.Lock()
+		q.queue = q.queue[1:]
+		q.mu.Unlock()
 	}
+	return text, ok
 }
 
-// nextOrStop blocks for a prompt until stop closes, and takes nothing after.
-func (q *herdrInbox) nextOrStop(stop <-chan struct{}) (string, bool) {
+// wait blocks until a prompt is queued; false once stop is closed.
+func (q *herdrInbox) wait(stop <-chan struct{}) bool {
 	for {
 		select {
 		case <-stop:
-			return "", false
+			return false
 		default:
 		}
-		if text, ok := q.tryPop(); ok {
-			return text, true
+		if _, ok := q.peek(); ok {
+			return true
 		}
 		select {
 		case <-q.ready:
 		case <-stop:
-			return "", false
+			return false
 		}
 	}
 }
 
 // relay reads prompt lines from stdin into the inbox and runs turns, until
-// stdin is at EOF and every prompt has had its turn.
+// stdin is at EOF and every prompt has had its result.
 func (d *herdrDriver) relay(stdin io.Reader) {
 	turns := make(chan struct{})
 	go func() {
 		defer close(turns)
+		failed := false
 		for {
-			text, ok := d.inbox.next()
+			d.inbox.wait(d.inbox.eof)
+			text, ok := d.inbox.take() // after EOF, what is left
 			if !ok || d.ctx.Err() != nil {
 				return
 			}
-			if !d.runTurn(text) {
+			if failed {
+				// Sent before the engine saw the failure. It must not run:
+				// a success would complete the failed agent and merge its
+				// worktree. A second failure changes nothing there.
+				d.emitState(herdrTurnState{Error: notDelivered(text)})
+				continue
+			}
+			out := d.runTurn(text)
+			if out.dead {
 				d.markDead()
 				return
 			}
+			failed = !out.state.OK
 		}
 	}()
 
@@ -149,32 +148,25 @@ func (d *herdrDriver) whileSteering(steered *atomic.Bool, wait func() herdrOutco
 
 // steer types follow-ups into the turn as they arrive. `if: working` makes hc
 // refuse, typing nothing, unless claude is working: before the turn's own
-// prompt is in, and after the turn ended. A refused message goes back to the
-// front of the inbox.
+// prompt is in, and after the turn ended. A refused message stays queued.
 func (d *herdrDriver) steer(stop <-chan struct{}, steered *atomic.Bool) {
-	for {
-		text, ok := d.inbox.nextOrStop(stop)
-		if !ok {
-			return
-		}
+	for d.inbox.wait(stop) {
+		text, _ := d.inbox.peek()
 		ctx, cancel := context.WithTimeout(d.ctx, herdrSendSlack)
-		err := d.hc.call(ctx, "terminal.send", hcSendParams{Terminal: d.terminal, Text: text, If: "working"}, nil)
+		err := d.hc.call(ctx, "terminal.send", hcParams{"terminal": d.terminal, "text": text, "if": "working"}, nil)
 		cancel()
-		switch hcKind(err) {
-		case hcKindStatusMismatch, hcKindBlocked:
-			d.inbox.pushFront(text)
+		if kind := hcKind(err); kind == hcKindStatusMismatch || kind == hcKindBlocked {
 			select {
 			case <-stop:
 				return
-			case <-d.ctx.Done():
-				return
-			case <-time.After(d.timing.steerRetry):
-			}
-		default:
-			if err == nil {
-				steered.Store(true)
+			case <-time.After(d.timing.pause):
 				continue
 			}
+		}
+		d.inbox.take()
+		if err == nil {
+			steered.Store(true)
+		} else {
 			// No resend: the text may have arrived.
 			d.emit(herdrMarkerErr, fmt.Sprintf("follow-up may not have reached claude (%v); check with "+
 				"`hc read %s --lines 200` before you send it again", err, d.terminal))

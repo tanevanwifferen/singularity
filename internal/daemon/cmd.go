@@ -172,7 +172,7 @@ func Run(opts RunOptions) error {
 	engine.SetModels(config.LoadDefaultModelsConfig())
 
 	var jiraCfg config.JiraConfig
-	herdrChecked, herdrReady := false, false
+	herdrChecked := false
 	if cfg, lerr := config.LoadDefaultConfig(); lerr == nil && cfg != nil {
 		jiraCfg = cfg.Jira
 		// Apply backend from AI provider config ("claude", "pi" or "herdr").
@@ -192,12 +192,10 @@ func Run(opts RunOptions) error {
 			// herdr backend needs herdr core, its server and claude):
 			// without this the first spawn is the first hint.
 			if pre, ok := b.(engine.PreflightChecker); ok {
-				err := pre.Preflight()
-				if err != nil {
+				if err := pre.Preflight(); err != nil {
 					log.Printf("WARNING: agent backend %q is not ready: %v — agents will fail to start",
 						cfg.AI.Provider, err)
 				}
-				herdrReady = cfg.AI.Provider == "herdr" && err == nil
 			}
 			herdrChecked = cfg.AI.Provider == "herdr"
 		}
@@ -208,18 +206,15 @@ func Run(opts RunOptions) error {
 	// exists for. Check it here too, unless the block above already did.
 	if !herdrChecked {
 		if pre, ok := engine.NewHerdrBackend().(engine.PreflightChecker); ok {
-			err := pre.Preflight()
-			if err != nil {
+			if err := pre.Preflight(); err != nil {
 				log.Printf("WARNING: herdr backend is not ready (only matters if an agent is spawned "+
 					"with --backend herdr): %v", err)
 			}
-			herdrReady = err == nil
 		}
 	}
 	// Terminals a previous daemon's drivers left behind still run claude.
-	if herdrReady {
-		go reapHerdrOrphans()
-	}
+	// Not tied to the preflight: this needs hc only, not claude.
+	go reapHerdrOrphans()
 
 	// Install the same backend for one-shot prompt calls (commit messages, MR
 	// descriptions). Packages outside the engine — internal/git — read this

@@ -10,20 +10,10 @@ import (
 	"strings"
 )
 
-// The herdr backend's output comes from claude's own session transcript, not
-// from the terminal. claude writes every message of an interactive session to
-// <config dir>/projects/<encoded cwd>/<session id>.jsonl as it happens, and
-// each record carries the same `type` + `message.content` shape as a
-// stream-json event: assistant text and tool_use blocks, user tool_result
-// blocks. The driver launches claude with a session id it chose itself
-// (`--session-id`), so it knows which file to tail, and forwards each new
-// conversation record to the engine on a __SINGL_JSONL__ marker line, where
-// herdrTranscriptEvents turns it into the same BackendText / BackendToolUse /
-// BackendToolResult events the claude backend produces.
-//
-// The terminal is not a substitute: `hc read` and `hc events` give rendered
-// TUI text and status changes, with no tool calls or results in them. So the
-// output is never read from the screen.
+// The herdr backend's output comes from claude's session transcript,
+// <config dir>/projects/<encoded cwd>/<session id>.jsonl: its records have the
+// stream-json `type` + `message.content` shape. The screen is never read for
+// output, because hc gives rendered text with no tool calls or results.
 
 // herdrMarkerJSONL carries one base64 transcript record.
 const herdrMarkerJSONL = "__SINGL_JSONL__"
@@ -279,45 +269,4 @@ func herdrClassifyRecord(record string) herdrRecordInfo {
 
 // herdrMaxRecordBytes keeps a marker line, base64 included, under the 1MiB
 // at which the engine stops reading an agent's output (agent_output.go).
-// herdrMaxStringBytes is what a string in an oversized record is cut to.
-const (
-	herdrMaxRecordBytes = 700 * 1024
-	herdrMaxStringBytes = 16 * 1024
-)
-
-// herdrShrinkRecord cuts the long strings (file contents, images) out of a
-// record too large for one line. false: it cannot be made to fit.
-func herdrShrinkRecord(record string) (string, bool) {
-	if len(record) <= herdrMaxRecordBytes {
-		return record, true
-	}
-	var v any
-	dec := json.NewDecoder(strings.NewReader(record))
-	dec.UseNumber()
-	if err := dec.Decode(&v); err != nil {
-		return "", false
-	}
-	out, err := json.Marshal(herdrCutStrings(v))
-	if err != nil || len(out) > herdrMaxRecordBytes {
-		return "", false
-	}
-	return string(out), true
-}
-
-func herdrCutStrings(v any) any {
-	switch x := v.(type) {
-	case string:
-		if len(x) > herdrMaxStringBytes {
-			return strings.ToValidUTF8(x[:herdrMaxStringBytes], "") + "… [cut by singularity]"
-		}
-	case []any:
-		for i := range x {
-			x[i] = herdrCutStrings(x[i])
-		}
-	case map[string]any:
-		for k := range x {
-			x[k] = herdrCutStrings(x[k])
-		}
-	}
-	return v
-}
+const herdrMaxRecordBytes = 700 * 1024
