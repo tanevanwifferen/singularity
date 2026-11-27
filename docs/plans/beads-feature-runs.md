@@ -1,0 +1,953 @@
+# Plan: beads feature runs
+
+Status: **proposal, for the owner's approval.** No code is written yet.
+
+Code references (`file:line`) are to local `master` at `6a8d401`. That is the
+first commit that has the beads code. This branch (`feat/beads-features`) was
+cut from `origin/master` (`be9c7cf`), which does not have it yet. The bd
+behaviour is from bd 1.3.4 (`7ef2fd05e`), tested in a throwaway repo. The
+commands and their output are in Appendix A.
+
+## 1. Summary
+
+- A **feature run** is a daemon object. It binds one target bead (usually an
+  epic) to one workflow (one branch, one worktree per repo). Its scope is the
+  target plus every bead the target needs, directly or transitively.
+- The **orchestrator** (a Claude session that uses the singularity skill)
+  reads the graph, splits it into flows, and orders the flows. The **daemon**
+  keeps the facts: scope, per-bead state, claims, commits, land steps. It does
+  no planning.
+- Beads finished on the branch stay `in_progress` in bd, held by
+  `singularity`, with the label `singl:on-branch` and `singl.*` metadata. They
+  close only when the feature lands. bd then sees them as done, and not before.
+- New commands: `singl beads graph` (read-only, the first milestone), and a new
+  noun `singl feature` with `start`, `flow`, `status`, `wait`, `land`,
+  `abandon` and `list`.
+- The land step updates the branch from the default branch, runs the
+  project's pre-land hooks and check command on the merged tree, merges once,
+  closes the beads in dependency order, and removes the workflow. By default the
+  run stops at `ready_to_land` and a person or the orchestrator starts the land.
+
+## 2. Concepts and state
+
+### 2.1 The feature run record
+
+The daemon stores each run as one JSON file in `<state-dir>/runs/<id>.json`.
+This is the same pattern as flows (`internal/daemon/paths.go:22`, one file per
+flow). Run IDs are `fr1`, `fr2`, … (`r<N>` is already used for flow rounds,
+for example `f3 r2 commit`).
+
+| Field | Meaning |
+|---|---|
+| `id`, `project`, `target` | Run id, project handle, target bead id |
+| `beads_dir` | The bd workspace of the target. It is fixed at start, as flows fix it (`internal/flow/flow.go:244`) |
+| `branch`, `workflow_dir` | The workflow that holds the run. The workflow is created by `feature start` |
+| `base` | Per repo: the ref and commit the branch was cut from |
+| `slot` | Runtime slot index (§5.3), or null |
+| `state` | Run state (§2.5) |
+| `beads` | Per bead: `state`, `flow`, `commits` (per repo), `prior` (the status and assignee before the claim, for release), `added_at`, `added_by` (`start` or `sweep`) |
+| `flows` | The ids of the flows of this run, in order |
+| `scope_log` | Beads that joined or left the scope after start, each with a time stamp |
+| `rules` | Run-level house rules text (§5.2), if given at start |
+| `land` | The last land attempt: per-repo result, closed beads, errors |
+
+### 2.2 Scope: which beads are in the graph
+
+The scope is the target, plus every bead reached from it by these edges:
+
+| Edge in bd | Followed? | Why |
+|---|---|---|
+| X `blocks`/`conditional-blocks`/`waits-for` Y (Y needs X) | yes, from Y to X | X is needed |
+| parent-child, from an epic to its children | yes, from the parent down | An epic needs its children |
+| parent-child, from a child up to its parent | **no** | In bd, a child lists its parent as a dependency (Appendix A.3). If we followed this edge, a child target would pull in its whole epic. |
+| `related`, `discovered-from`, `tracks`, `caused-by`, `validates`, `supersedes` | no | These edges do not schedule work |
+
+bd has no command that returns this set. `bd graph <epic>` returns the whole
+connected component, so it also includes beads that *depend on* the graph
+(A.4). `bd dep tree` goes up through parent-child links and gives nothing below
+an epic (A.5). For this reason the daemon reads all issues and edges with one
+call, `bd list --all --json --limit 0` (edges come in the `issue_id/depends_on_id/type`
+form, A.3, decoded by `internal/beads/types.go:71`). Then it computes the
+closure in Go. A cycle inside the scope is an error, and the error names the
+cycle.
+
+bd workspaces are separate databases. When a project has one `.beads` for each
+repo (`internal/beads/resolve.go:152`), the scope stays inside the target's
+workspace. Cross-workspace `external:` dependencies are listed as warnings and
+are not followed.
+
+### 2.3 Frozen or live graph: **live, with a log**
+
+Decision 6 needs a blocking review finding to *join* the graph while the run
+is active. A frozen graph cannot do that. So the scope is computed again from
+bd on every `status`, every `flow` start, every land, and on a 30 s sweep (the
+same cadence as the bead lifecycle, `internal/beadsync/lifecycle.go:62`).
+Changes are not silent:
+
+| Change | Effect |
+|---|---|
+| A bead enters the scope | It is claimed at the next sweep, like the beads at start (§2.7). A `scope_log` entry is added with `added`. `status` shows it under `added since start`. |
+| A bead that is not started leaves the scope | Its claim is released (its prior status and assignee are restored). A `scope_log` entry is added with `removed`. |
+| A bead that is `done_on_branch` leaves the scope | It stays in the run with the note `carried`. Its commit is on the branch, so it lands with the branch. |
+| The graph changes while a flow runs | The flow keeps the bead set it started with. The change applies to the next flow. |
+| A cycle appears | The sweep records `scope_error`. `feature flow` and `land` are refused until the cycle is fixed. |
+
+### 2.4 Per-bead state inside a run
+
+The state is calculated from the run record and the bd data. Only
+`in_flow`, `done_on_branch`, `failed` and `landed` are stored. The other
+states come from the graph.
+
+| State | Meaning | bd status (assignee) |
+|---|---|---|
+| `closed` | It was already closed before the run (or it closed outside the run). Nothing to do. | closed |
+| `waiting` | At least one needed bead is not yet `done_on_branch`/`closed`/`landed` | in_progress (singularity) |
+| `ready` | All needed beads are done. A flow can take it. | in_progress (singularity) |
+| `needs_decision` | Type `decision`, open. Only the owner closes it (§6d) | open, not claimed |
+| `in_flow` | It is in a live flow of this run (the `flow` field gives the flow id) | in_progress (singularity) |
+| `done_on_branch` | Accepted and committed on the branch (`commits` gives the commit per repo) | in_progress (singularity), label `singl:on-branch` |
+| `failed` | Its flow ended `rejected`/`errored`/`cancelled` | in_progress (singularity), with a comment |
+| `blocked_by_run` | Another active run holds it (`held_by: {"run":"fr1"}`) | in_progress (singularity), `singl.run=fr1` |
+| `held` | Another actor holds it (`held_by: {"actor":"alice"}`) | in_progress (alice) |
+| `landed` | Closed by this run's land step | closed |
+
+Transitions:
+
+```
+(start / enters scope) ──claim──► waiting | ready
+waiting ──last needed bead done──► ready
+ready ──feature flow──► in_flow
+in_flow ──flow accepted, commit done, reviewer "met"──► done_on_branch
+in_flow ──flow accepted, reviewer "not_attempted"──► ready        (comment on bead)
+in_flow ──flow rejected/errored/cancelled──► failed
+failed ──flow continue──► in_flow
+done_on_branch ──land──► landed
+blocked_by_run / held ──holder releases or lands──► waiting | ready | closed
+needs_decision ──owner closes the decision bead──► closed
+any claimed state ──abandon──► released (prior status restored; done work is noted in a comment)
+```
+
+An epic target has no flow of its own. It moves to `done_on_branch` when all
+its scope is `done_on_branch`/`closed`. A non-epic target needs a flow, like
+any other bead.
+
+### 2.5 Run states
+
+| State | Meaning | Set by |
+|---|---|---|
+| `active` | Work remains, and some bead is `ready` or `in_flow` | sweep |
+| `waiting` | Nothing is ready and nothing is in a flow. Some bead waits for a decision or for another run. | sweep |
+| `stopped` | Nothing is ready and nothing is in a flow, and the target cannot be reached because a bead is `failed`. The branch is kept. (Decision 8.) | sweep |
+| `ready_to_land` | The target is `done_on_branch` | sweep |
+| `landing` | A land is running. The project land lock is held. | `feature land` |
+| `land_failed` | The last land stopped: conflict, hook, check or merge failure. Nothing was merged in a repo that reports `merged: false`. | `feature land` |
+| `landed` | Merged. Beads are closed. Terminal. | `feature land` |
+| `abandoned` | Claims are released. Terminal. | `feature abandon` |
+
+```
+active ⇄ waiting          (decision closed, other run landed, or bead added/removed)
+active → stopped          (last runnable work failed)       stopped → active  (flow continue)
+active → ready_to_land    → landing → landed
+                                    → land_failed → landing (retry) | active (fix flow started)
+any non-terminal → abandoned
+```
+
+`stopped` is a fact, not a decision. The orchestrator reads it and reports to
+the owner.
+
+### 2.6 How "done on the branch" is recorded in bd
+
+The beads database is not on the git branch. It is a Dolt database in
+`.beads/` and git ignores it (A.10). A worktree always uses its main repo's
+database (`internal/beads/resolve.go:54`). So every run and every person sees
+the same bead state, and "done on branch X" must be written into bd
+explicitly. Options, tested on bd 1.3.4:
+
+| Option | Dependents in bd | Visible to bd users | Protected from others | Verdict |
+|---|---|---|---|---|
+| **A. Close it, with a label or metadata** | Unblocked at once (only `closed` unblocks). `bd ready` offers them to everyone. | yes | no | **Breaks decision 5.** Other runs would see the bead as available. |
+| **B. Custom status `on_branch`** (`status.custom`) | Still blocked. This is true for category `wip` and also for category `done` (A.7). | yes, as its own status | no special guard | We must write `status.custom` into the owner's bd config (singularity never changes bd setup unasked, prime.md:450). With category `done`, the bead also disappears from the default `bd list`. No gain over C. |
+| **C. Keep `in_progress`, assignee `singularity`, label `singl:on-branch`, metadata `singl.run`, `singl.branch`, `singl.state`, `singl.commits`** | Still blocked (A.6) | yes: `bd show`, `bd list --label singl:on-branch`, `bd list --metadata-field singl.run=fr2` (A.8) | yes. bd refuses to let another actor close or reassign it (A.9). | **Recommended** |
+| D. A Dolt branch of the beads DB per run | — | no | — | Rejected: bd branches are for federation. A person running bd sees `main`. This adds a second branching model. |
+
+**Recommendation: C.** It uses only plain bd fields. It needs no bd config
+change. It keeps `bd ready` correct for everyone, and bd itself protects the
+claim. A comment on the bead ("done on branch `feat/x` in feature run fr2,
+commit `api@1a2b3c4`; closes when the feature lands") tells a person why the
+bead is still `in_progress`. The claim does not use `bd update --claim`, as
+today (`internal/beads/commands.go:189-196`). `--claim` takes a 5-minute lease
+that `bd reclaim` gives back (A.11), and runs last for days.
+
+### 2.7 Claims and overlaps
+
+- `feature start` claims every open, unheld bead in scope: `in_progress`,
+  assignee `singularity`, metadata `singl.run=<id>`, `singl.state=queued`,
+  `singl.branch=<branch>`. The prior status and assignee are stored in the run
+  record, so a release can restore them. Decision beads are not claimed.
+- Why claim at start and not at flow start: decision 5 says "first run that
+  claims it". If we claim at start, ownership is known as soon as a run exists,
+  and the graph of a second run shows the overlap before that run starts.
+- A bead claimed by another run is `blocked_by_run` here. The daemon never
+  takes it over. The orchestrator works on the rest. Or the owner moves the
+  shared bead into a small feature of its own (`feature start --target
+  <shared-bead>`) and lands it first.
+- `feature start` is refused (`CONFLICT`) when the **target** is held by
+  another run. Overlaps lower in the graph are allowed and reported. Use
+  `--no-overlap` to refuse them too.
+
+## 3. Commands
+
+All commands follow the output contract in prime.md (markdown by default,
+`--json` everywhere, exit `0`/`1`/`2`). They take `--project <handle>` (or
+`--repo <abs path>`) and never resolve from the cwd, the same rule the beads
+verbs have (prime.md:371). Every JSON answer carries `project`, `beads_dir`
+and `resolved_from`, as the beads verbs do.
+
+### 3.1 `singl beads graph`
+
+```
+singl beads graph --project proj-px --id px-e1 [--json] [--all-states] [--depth N]
+```
+
+The command is read-only and works without a run. It shows the scope of §2.2
+in layers. Layer 0 has the beads with no unfinished needed bead. Layer N
+needs something in layer N−1. Beads in one layer could be grouped. Closed
+beads are hidden unless `--all-states` is given. Exit `0` on success, `1` on a
+bd failure or a cycle (the error names the cycle), `2` on usage.
+
+Markdown:
+
+```
+proj-px · px-e1 Export reports (epic) · 9 beads · run: none
+Overlaps: px-a4 is held by run fr1 (feat/roles, in_flow)
+Decisions open: px-d1
+
+L0  ○ px-e1.1  P1 task      Add reports table migration          [migration]
+    ○ px-c9    P2 chore     Upgrade csv library                  (outside the epic)
+    ◆ px-d1    P1 decision  Decide CSV delimiter and encoding    needs_decision
+L1  ○ px-e1.2  P2 task      Report repository layer              ← px-e1.1
+    ○ px-e1.3  P2 task      CSV writer                           ← px-c9, px-d1
+L2  ○ px-e1.4  P1 task      Export API endpoint                  ← px-e1.2, px-e1.3
+L3  ○ px-e1.5  P2 task      Permission check on export           ← px-e1.4, px-a4 [fr1]
+    ○ px-e1.6  P3 task      Docs and config flag                 ← px-e1.4
+L4  ○ px-e1    P1 epic      Export reports                       ← children
+```
+
+JSON:
+
+```json
+{
+  "project": "proj-px", "beads_dir": "/home/me/code/px/.beads", "resolved_from": "flag",
+  "target": "px-e1",
+  "run": null,
+  "beads": [
+    {"id": "px-e1.1", "title": "Add reports table migration", "type": "task", "priority": 1,
+     "status": "open", "assignee": "", "labels": ["migration"],
+     "state": "ready", "layer": 0, "via": "child",
+     "needs": [], "needed_by": ["px-e1.2"], "held_by": null},
+    {"id": "px-e1.5", "title": "Permission check on export", "type": "task", "priority": 2,
+     "status": "open", "assignee": "", "labels": [],
+     "state": "blocked_by_run", "layer": 3, "via": "child",
+     "needs": ["px-e1.4", "px-a4"], "needed_by": ["px-e1"],
+     "held_by": {"run": "fr1", "bead": "px-a4"}}
+  ],
+  "layers": [["px-c9", "px-d1", "px-e1.1"], ["px-e1.2", "px-e1.3"], ["px-e1.4"],
+             ["px-e1.5", "px-e1.6"], ["px-e1"]],
+  "edges": [{"from": "px-e1.2", "needs": "px-e1.1", "type": "blocks"}],
+  "overlaps": [{"bead": "px-a4", "run": "fr1", "branch": "feat/roles", "state": "in_flow"}],
+  "warnings": [{"code": "decision_open", "bead": "px-d1",
+                "detail": "px-e1.3 waits for the owner to close decision px-d1"}],
+  "counts": {"total": 9, "ready": 2, "waiting": 4, "needs_decision": 1,
+             "blocked_by_run": 1, "closed": 0}
+}
+```
+
+`via` is `target`, `child` or `dependency`. Overlaps are found by reading the
+`singl.run` metadata of beads in scope and comparing it with the active runs.
+When a run is given (§3.4), `state` uses the run's own states.
+
+### 3.2 `singl feature start`
+
+```
+singl --json feature start --project proj-px --target px-e1 \
+  [--branch feat/px-e1-export-reports] [--base-dir DIR] [--rules-file PATH] [--no-overlap]
+```
+
+The command runs `workflows create` for the branch (the default name comes
+from `branch_template`, §5). Then it claims the scope (§2.7), allocates a
+runtime slot, runs `runtime.setup` if configured, and stores the run.
+Workflow create keeps its rules: it refuses a branch that exists
+(`internal/project/workflow_branch.go:50`), and it fetches the default branch
+first (`internal/project/workflow.go:503-510`).
+
+```json
+{"run": {"id": "fr2", "project": "proj-px", "target": "px-e1", "state": "active",
+         "branch": "feat/px-e1-export-reports",
+         "workflow_dir": "/home/me/.worktrees/px/feat-px-e1-export-reports",
+         "slot": 1,
+         "base": {"api": {"ref": "main", "commit": "9f1c2e0"}, "web": {"ref": "main", "commit": "44ab01d"}}},
+ "claimed": ["px-c9", "px-e1", "px-e1.1", "px-e1.2", "px-e1.3", "px-e1.4", "px-e1.5", "px-e1.6"],
+ "not_claimed": [{"bead": "px-d1", "why": "decision"}, {"bead": "px-a4", "why": "held by run fr1"}],
+ "warnings": []}
+```
+
+Errors: target closed, or target held by another run → `CONFLICT`, exit `1`.
+No runtime slot free → `CONFLICT`, exit `1`, naming the runs that hold the slots.
+Branch exists → `CONFLICT` (from workflow create). Beads not ready → exit `1`
+with the next command. If a claim fails part-way, all claims made so far are
+released and the workflow is removed, so a failed start leaves nothing behind
+(the same rule as `claimBeads`, `internal/service/local/bead_start.go:99-111`).
+
+### 3.3 `singl feature flow` — one flow for several beads
+
+```
+singl --json feature flow --run fr2 --beads px-e1.5,px-e1.6 \
+  [--prompt "extra instructions"] [--review-prompt ...] [--max-rounds 3] \
+  [--effort ...] [--timeout 1800] [--workdir <dir inside the workflow>] [all other flow start flags]
+```
+
+Checks (each failure gives `CONFLICT` or `BAD_REQUEST`, exit `1`, and starts nothing):
+
+- The run is `active` (or `stopped`/`land_failed` for a fix flow).
+- No other flow of this run is live. This is decision 4, enforced by the daemon.
+- Each bead is `ready`, or it needs only beads that are done or in the same
+  `--beads` set. A bead that is `needs_decision`, `blocked_by_run`, `held`,
+  `in_flow` or `done_on_branch` is refused, and the error names its state.
+- The `--workdir` is the workflow dir (the default) or a directory inside it.
+
+The flow is a normal flow (`internal/flow/manager.go:230`). It gets new fields
+`run_id` and `bead_ids` (the existing `bead_id` stays for single-bead flows,
+`internal/flow/flow.go:241`). The goal is built by the daemon:
+
+```
+Feature run fr2 — branch feat/px-e1-export-reports — target px-e1 "Export reports".
+This flow implements 2 beads. Do all of them; do nothing else of the feature.
+
+# Bead px-e1.5
+<GoalFromBead output: title, type, description, acceptance criteria, design, notes, depends on>
+
+# Bead px-e1.6
+<GoalFromBead output>
+
+## Already on this branch (do not redo)
+- px-e1.1 Add reports table migration — api@1a2b3c4
+- px-e1.4 Export API endpoint — api@77d0e21, web@0c9a5b2
+
+## Not in this flow
+The other beads of the feature are done in later flows: px-e1.3 (CSV writer).
+If your work needs them, stop and ask (ask_questions); do not implement them.
+
+## House rules
+<project house_rules> <run rules> (later sections win on conflict)
+
+## Extra instructions
+<--prompt>
+```
+
+`GoalFromBead` (`internal/flow/bead_goal.go:17`) is reused for each section.
+The reviewer prompt (`internal/flow/prompt.go:107`) gets one more required
+verdict field:
+
+```json
+{"verdict": "accept", "summary": "...", "findings": [],
+ "beads": [{"id": "px-e1.5", "result": "met"},
+           {"id": "px-e1.6", "result": "not_attempted", "detail": "no docs change in the tree"}]}
+```
+
+`result` is `met`, `not_met` or `not_attempted`. The daemon rules follow the
+fail-closed rule that verdicts already have (prompt.go:174-177):
+
+| Verdict | Per-bead results | Flow outcome | Beads |
+|---|---|---|---|
+| accept | all `met` | accepted | all → `done_on_branch` after the commit task |
+| accept | some `not_attempted`, no `not_met`, at least one `met` | accepted ("partial") | `met` → `done_on_branch`. `not_attempted` → back to `ready`, with a comment. |
+| accept | any `not_met`, or a bead is missing from `beads` | **read as reject**, with a synthetic `major` finding for each such bead | the round continues as a reject |
+| accept | all `not_attempted` | read as reject ("nothing done") | — |
+| reject | any | rejected round, as today | — |
+
+So the case "the reviewer accepts but one bead's acceptance criteria were not
+met" never commits half-done work as if it were done. Work that is correct
+but does not attempt a bead can still be committed. The orchestrator then sees
+that bead `ready` again.
+
+The response is the flow record (as for `flow start`), with `run_id` and `bead_ids`.
+
+### 3.4 `singl feature status`
+
+```
+singl feature status --run fr2 [--json]
+```
+
+This is the graph of §3.1, with the run's own states, plus the run fields:
+
+```json
+{"run": {"id": "fr2", "state": "active", "target": "px-e1", "branch": "feat/px-e1-export-reports",
+         "slot": 1, "default_moved": {"api": 3, "web": 0}},
+ "beads": [{"id": "px-e1.1", "state": "done_on_branch", "flow": "f41",
+            "commits": {"api": "1a2b3c4"}, "layer": 0}],
+ "flows": [{"id": "f41", "bead_ids": ["px-e1.1"], "state": "accepted", "rounds": 2,
+            "commit_task_id": "t310", "commit_state": "done"},
+           {"id": "f44", "bead_ids": ["px-e1.4"], "state": "running", "rounds": 1}],
+ "next": {"ready": ["px-e1.2"], "needs_decision": ["px-d1"], "blocked_by_run": ["px-e1.5"],
+          "failed": []},
+ "scope_log": [{"at": "2026-11-28T10:02:11Z", "bead": "px-e1.7", "change": "added"}],
+ "progress": {"done": 3, "total": 8}}
+```
+
+`default_moved` counts the commits on the default branch since the last update
+of this branch, per repo. It helps lesson (a). Exit `0`, or `1` if the run is
+unknown.
+
+### 3.5 `singl feature wait`
+
+```
+singl --json feature wait --run fr2 [--timeout 3600] [--interval 5]
+```
+
+The command waits until the run's current flow has ended **and** its outcome
+is written: the commit task has settled and the beads are marked. `flow wait`
+cannot do this, because it exits `0` before the commit (prime.md:235-242).
+
+| Exit | `outcome` |
+|---|---|
+| `0` | `idle` — no live flow, the last flow was accepted and its beads are marked. `run.state` tells what is next (`active`, `waiting`, `ready_to_land`). |
+| `1` | `flow_failed` — the last flow ended `rejected`/`errored`/`cancelled`, or its commit task failed |
+| `1` | `waiting_human` — returns early. A flow step asked a question. The JSON names the task and the question. |
+| `1` | `timeout` — `timed_out: true` |
+
+### 3.6 `singl feature land`
+
+```
+singl --json feature land --run fr2 [--dry-run] [--keep-workflow] [--no-check]
+```
+
+`--no-check` is refused unless `land.allow_skip_check` is set in the project.
+The steps, for each repo with commits on the branch (repos with no commits are
+skipped):
+
+1. **Lock.** One land at a time per project (in the daemon, held in memory and
+   in the run record). A second land waits for the lock or fails with
+   `CONFLICT` if `--no-wait` is given.
+2. **Preconditions.** The run is `ready_to_land`, or `land_failed` for a retry.
+   No live agent in the workflow. Every worktree is clean (`diff workdir`). No
+   open decision bead in scope.
+3. **Update.** If there is an origin, fetch it. Then merge the land base
+   (§5.1 `land.base`, default: the local default branch) into the feature
+   branch, in its worktree. A conflict aborts the merge (`git merge --abort`),
+   lists the files, and ends with `land_failed`. Resolution: §6b.
+4. **Pre-land hooks** (§6c), in each repo worktree, with the env of §5.3.
+5. **Check.** The project's `check` command runs once in the workflow dir, on
+   the updated tree. The tree is the default branch plus this feature. A
+   non-zero exit gives `land_failed`, with the last 100 lines of output.
+6. **Merge.** The feature is merged into the default branch with
+   `land.merge_style` (`merge` = `--no-ff` merge commit, the default;
+   `squash`; `ff`). Step 3 already contains the default branch, so this merge
+   has no conflicts. The daemon checks that the default branch did not move
+   since step 3 (compare and swap on the ref). If it moved, it goes back to
+   step 3. Where the default branch is checked out (the main checkout), that
+   checkout must be clean, and the daemon runs the merge there. If it is not
+   checked out, the daemon builds the commit in a temporary detached worktree
+   and moves the ref with `git update-ref <ref> <new> <old>`.
+7. **Push**, only if `land.push: true`. Never otherwise.
+8. **Close beads** in dependency order (needed beads first, the target last):
+   `bd close` as `singularity`, with reason
+   `landed in main at <merge sha> (feature run fr2; bead commits api@1a2b3c4)`.
+   Remove the label. Set `singl.state=landed`.
+9. **After-land command**, if configured (§5.1). It is not run on a dry run.
+10. **Cleanup.** `workflows remove` (`internal/service/local/project.go:418`).
+    It deletes the worktrees and the local and remote feature branches. This
+    is skipped with `--keep-workflow`, or when any repo did not merge.
+
+`--dry-run` runs the fetch and the preconditions. It computes each repo's
+merge with `git merge-tree --write-tree` (no worktree change, git ≥ 2.38; the
+host has 2.56.1). It lists the hooks and the check that would run, the merge
+style, and the close order. It changes nothing. With `--check` it also runs
+the hooks and the check on a temporary detached worktree.
+
+```json
+{"run": "fr2", "dry_run": false, "outcome": "landed",
+ "repos": {
+   "api": {"base_ref": "main", "update": "merged", "update_commit": "5be0f11",
+           "hooks": [{"name": "migration-order", "exit": 0}],
+           "merge": {"style": "merge", "commit": "c0ffee1", "default_before": "9f1c2e0"},
+           "pushed": false},
+   "web": {"base_ref": "main", "update": "up_to_date",
+           "merge": {"style": "merge", "commit": "d15ea5e", "default_before": "44ab01d"},
+           "pushed": false}},
+ "check": {"command": "make check", "exit": 0, "duration_secs": 212},
+ "closed": ["px-c9", "px-e1.1", "px-e1.2", "px-e1.3", "px-e1.4", "px-e1.6", "px-e1.5", "px-e1"],
+ "workflow_removed": true}
+```
+
+`outcome` is `landed`, `would_land` (dry run), `refused` (precondition),
+`conflict`, `hook_failed`, `check_failed`, `merge_failed` or `partial` (some
+repos merged and some not; the per-repo fields say which). Exit `0` only for
+`landed` and `would_land`, `1` for the others, `2` for usage.
+
+Mode "merge when green" (decision 7) is `land.auto: true` in the project
+config, or `--auto-land` on `feature start`. Then the sweep starts the same
+land when the run reaches `ready_to_land`. A failed auto-land stops at
+`land_failed` and does not retry.
+
+### 3.7 `singl feature abandon`
+
+```
+singl --json feature abandon --run fr2 [--remove-workflow]
+```
+
+- It cancels the live flow of the run, if there is one (`flow cancel`).
+- Not-started beads get their prior status and assignee back, from the run
+  record.
+- `done_on_branch` and `failed` beads go back to their prior status. Each gets
+  a comment: "work for this bead exists on branch `feat/x` (commits …) and was
+  not landed; feature run fr2 was abandoned". `singl.state=abandoned`. The
+  work is not lost, and the note says where it is.
+- The branch and the worktrees are kept by default. The JSON gives the
+  `workflows remove` command. `--remove-workflow` runs it. That deletes the
+  branch, so the CLI asks for confirmation on a TTY.
+- Run state → `abandoned`, the runtime slot is freed, and `runtime.teardown`
+  runs.
+
+### 3.8 `singl feature list`
+
+```
+singl --json feature list [--project proj-px] [--state active,ready_to_land]
+# → {"runs": [{"id": "fr2", "project": "proj-px", "target": "px-e1", "state": "active",
+#              "branch": "feat/px-e1-export-reports", "progress": {"done": 3, "total": 8},
+#              "live_flow": "f44"}]}
+```
+
+### 3.9 Errors
+
+| Case | Code | Exit |
+|---|---|---|
+| Unknown run or bead | `NOT_FOUND` | 1 |
+| A second flow in the same run, bead not ready, target held, branch exists, no free slot, land lock held with `--no-wait` | `CONFLICT` | 1 |
+| A workdir outside the workflow, an empty `--beads`, `--no-check` not allowed | `BAD_REQUEST` | 1 |
+| Missing required flag, `--json` with a streaming verb | — | 2 |
+| bd not ready or bd fails | `BEADS_NOT_INSTALLED` / `BEADS_NOT_INITIALIZED` / `BEADS_FAILED` (`internal/api/errors.go:26-28`) | 1 |
+
+## 4. Existing pieces: reuse and change
+
+| Piece | Today | With feature runs |
+|---|---|---|
+| `workflows create` | Refuses an existing branch (`workflow_branch.go:50`). Cuts from a freshly fetched `origin/<default>` (`workflow.go:503-518`). | Reused by `feature start`. **Change:** an option `--base local` cuts from the local default branch when it is ahead of origin. The land step merges into the local default branch. If the branch is cut from a stale origin ref, it starts from old code. This branch is an example: it was cut from `origin/master`, which does not have the beads code that local `master` has. |
+| `workflows remove` | Deletes the worktrees and the local and remote branches (`project.go:418`) | Used by land cleanup. Abandon keeps the workflow by default. |
+| `flow start --bead` | Refuses a bead with an open `blocks` dependency (`internal/service/local/beads_work.go:55-60`). Claims it (`beads_work.go:88`). | **Change:** `flow start` or `queue add` with a `--workdir` inside a run's workflow is refused (`CONFLICT`: "use `singl feature flow --run fr2`"). Outside runs, nothing changes. `feature flow` uses its own readiness rule: a needed bead counts as done when it is `done_on_branch` in **this** run. |
+| Bead lifecycle (`internal/beadsync/lifecycle.go`) | Closes the bead with the commit hash when the flow is accepted and the commit task is done (`lifecycle.go:270-275`). Comments on any other end (`:231-239`). | **Change:** a flow with a `run_id` gets a third outcome, "mark on branch". It does not close. It sets the label and metadata for each `met` bead, writes the commit for each repo (from `WorkDirCommits`, `internal/beadsync/commits.go:150`), and comments. `not_attempted` beads get a comment. The "no new commit" and signature-once rules stay the same. Closing moves to land. |
+| `queue add --bead` | Claims the bead and closes it when the task is done (`bead_start.go:65`) | Refused inside a run's workflow (as above). No other change. |
+| Beads resolution | Per project: root `.beads`, else per repo; a worktree means its main repo (`resolve.go:152`) | Unchanged. The run fixes `beads_dir` at start. |
+| Self-committing flow steps | Recorded as `committed_head` (`internal/flow/rounds.go:293`). Reviewers review from `base_head`. | Unchanged. The bead's `commits` is the range from the flow's `base_head` to the head after the commit task, for each repo. |
+| Agent env and paragraph | `BEADS_DIR` and the beads paragraph go to queued agents (`internal/service/local/beads_agent.go:26`) | Extended: the runtime env of §5.3 goes the same way (as `pinBeads`, `beads_agent.go:80`). The paragraph adds "you work in feature run fr2; file follow-ups with `bd create --deps discovered-from:<bead>`; do not close beads". |
+| Questions | A step that asks waits as `waiting_human` (prime.md "Questions") | Unchanged. `feature wait` returns early for it. The orchestrator answers only from the beads, house rules and decisions. Anything else goes to the owner. |
+| Flow continue | Continues `rejected`/`errored`/`cancelled` (`internal/flow/continue.go`) | Unchanged. In a run, it moves the beads `failed → in_flow`. |
+| TUI Beads view | Issue list per project (`internal/app/views/beads.go`) | §8 |
+
+## 5. Project configuration
+
+### 5.1 Where it lives
+
+A new optional block `feature_runs` on the project in `projects.json`, next
+to `context_files` (`internal/project/config.go:18-28`):
+
+```json
+"px": {
+  "name": "px",
+  "repos": [ ... ],
+  "feature_runs": {
+    "branch_template": "feat/{target}-{slug}",
+    "check": "make check",
+    "check_timeout_secs": 1800,
+    "land": {
+      "base": "local",
+      "merge_style": "merge",
+      "push": false,
+      "auto": false,
+      "allow_skip_check": false,
+      "after_land": "",
+      "hooks": [
+        {"name": "migration-order", "run": "scripts/check-migration-order.sh", "repos": ["api"]},
+        {"name": "ordered-dirs", "builtin": "ordered_prefix", "dirs": ["api/db/migrations"]}
+      ]
+    },
+    "flow_defaults": {"max_rounds": 3, "timeout_secs": 1800, "effort": "medium",
+                      "review_prompt": "Check the tests run against the real database."},
+    "house_rules": "Run `make test` before you finish. Never edit generated files under gen/.",
+    "house_rules_file": "docs/HOUSE-RULES.md",
+    "merge_rules": "CHANGELOG.md: keep both entries, newest first. gen/: never merge by hand, run `make gen`. config/*.yaml: union of keys; on a value conflict ask.",
+    "runtime": {
+      "slots": 3,
+      "env": {"COMPOSE_PROJECT_NAME": "px-{slot}", "API_PORT": "{port}",
+              "DATABASE_URL": "postgres://localhost:5432/px_{slot}"},
+      "port_base": 18100, "port_step": 10,
+      "setup": "scripts/runtime-up.sh", "teardown": "scripts/runtime-down.sh",
+      "exclusive": ["check"]
+    }
+  }
+}
+```
+
+### 5.2 Precedence
+
+- Settings (check, land, flow defaults): `feature start`/`feature flow`/`feature
+  land` flags, then the run record (fixed at start), then `projects.json`, then
+  the built-in defaults. A run copies the config at start. So a config edit
+  applies to new runs only, and `feature status` shows the values in use.
+  Exception: `check` and `hooks` are read again at land time, because the
+  project may have fixed its check meanwhile.
+- House rules: the texts are joined, not replaced, in this order: project
+  `house_rules`, the file `house_rules_file` (read from the **main checkout**,
+  not from the branch, so a flow cannot change its own rules), run `--rules-file`,
+  flow `--prompt`. The prompt says that a later section wins on a conflict.
+  Every implement, fix and review prompt of a run's flows contains this text.
+
+### 5.3 Runtime resources (lesson e)
+
+`slots` limits the number of active runs per project. `feature start` takes
+the lowest free slot and stores it on the run. `{slot}`, `{port}` (=
+`port_base + slot*port_step`), `{run}` and `{branch_slug}` are filled in the
+`env` values. The env goes to every agent of the run's flows, and to `setup`,
+`teardown`, hooks, `check` and `after_land`. `exclusive: ["check"]` makes
+checks run one at a time per project, for a resource that cannot be shared
+(one test database, one GPU). Without a `runtime` block, nothing is set and
+runs are not limited.
+
+## 6. Hard-won lessons, answered
+
+**(a) Branches that pass alone can fail together. Where does the check run?**
+At land, on the merged tree: the default branch plus this feature (§3.6
+steps 3-5). Landing is serialized per project. So the second run to land
+merges a default branch that already has the first run, and its check tests
+the combination. The merge in step 6 checks with compare-and-swap that the
+default branch did not move after the check. If it moved, the update and the
+check run again. Flows do not run the full check: they run what the house
+rules say. `feature status` shows `default_moved`. The orchestrator can run
+an early update flow (below) when the default branch moved a lot.
+
+**(b) Merges collide on shared files. Who resolves, with which rules?**
+An agent, in a flow, never the orchestrator and never the daemon. When step 3
+of a land finds a conflict, the land stops at `land_failed` with the file
+list. The orchestrator then starts
+`singl feature flow --run fr2 --update` (no `--beads`). This is an *update
+flow*. Its goal is built by the daemon: "merge `<land base>` into this branch;
+resolve conflicts with these rules: `<merge_rules>`; keep both sides'
+intent; for generated files run the generator, never merge them by hand". The
+reviewer reviews the merge result. The commit step commits the merge. Then
+`feature land` again. The same update flow can run any time before landing,
+to take conflicts early.
+
+**(c) Migration numbers collide or land out of order.**
+A generic **pre-land hook** step (§3.6 step 4). It runs after the update, on
+the merged tree, so it sees both sides' migrations. It gets
+`SINGL_BASE_COMMIT`, `SINGL_MERGE_BASE`, `SINGL_FEATURE_BRANCH` and
+`SINGL_ADDED_FILES` (a file that lists the paths added on the branch since the
+merge base). Two forms:
+- `run`: a project script. A non-zero exit stops the land with its output.
+- `builtin: "ordered_prefix"` with `dirs`: the daemon checks that each file
+  that this branch added in those directories has a numeric prefix that is
+  unique and greater than every prefix that is already on the base. It works
+  for `0042_x.sql`, `20261127_x.go` and similar names.
+
+In v1 the hooks only **detect**. The fix (renumbering) is done by an update
+flow, whose goal quotes the hook output. We do not let a hook change and commit
+files during land, because then the daemon commits code nobody reviewed.
+(Open question 5.)
+
+**(d) Some beads need an owner decision.**
+In the graph, such a bead is a bd `decision`-type bead (a type that bd
+supports, A.12). The bead that needs the decision depends on it with `blocks`.
+The graph shows it as `needs_decision` and lists it under "Decisions open".
+The run never claims a decision bead and never starts a flow on one
+(`feature flow` refuses it). Its dependents stay `waiting`. When nothing
+else can run, the run goes to `waiting`. The owner decides by closing the
+decision bead with the decision in the reason (`singl beads close --project …
+--id px-d1 --reason "semicolon, UTF-8 with BOM"`). `GoalFromBead` already
+lists dependencies (`bead_goal.go:54-72`). It will also add the close reason of
+each closed decision bead, so the implementer reads the decision. If an agent
+finds an undecided matter during a flow, it asks (`ask_questions`). The
+orchestrator passes the question to the owner, or files a decision bead and
+cancels the flow. It never guesses.
+
+**(e) Worktrees share runtime resources.** §5.3: slots, templated env,
+`setup`/`teardown`, and `exclusive` checks.
+
+**(f) Large screenshots broke the event stream.** Fixed in `2604193`
+("Read agent streams with no limit on line length"). Nothing to design here.
+
+## 7. The orchestrator's method
+
+### 7.1 Text for prime.md (new step "2d — feature runs")
+
+> **2d — a feature, as one run.** To build a feature from beads, take one
+> target bead (usually an epic). Its feature run holds everything below it, on
+> one branch, and lands once.
+>
+> 1. **Read the graph first.** `singl --json beads graph --project P --id T`.
+>    Check `overlaps` (beads another run holds), `needs_decision` and
+>    `warnings`. Overlaps: work around them, or ask the owner to make the shared
+>    bead its own small feature and land it first. Open decisions: ask the owner
+>    **now**, before you start. Do not decide for them.
+> 2. **Start the run.** `singl --json feature start --project P --target T`.
+> 3. **Split the graph into flows.** You decide this, not the daemon.
+>    - Group small beads that touch the same files or the same concept, and
+>      whose acceptance criteria one reviewer can check in one pass (about 2-4
+>      beads, under ~400 changed lines together).
+>    - Give a bead its **own flow** when it is big, risky, or hard to review:
+>      database migrations, dependency or lockfile upgrades, security or
+>      permission logic, public API changes, wide refactors.
+>    - Never group beads from different layers unless the later bead needs
+>      only the earlier bead, and both are small.
+>    - Never group a migration with the code that uses it.
+> 4. **Order.** Lower layers first. Within a layer, the riskiest first (fail
+>    early), then the ones that unblock the most beads.
+> 5. **Run one flow at a time.** `singl --json feature flow --run R --beads a,b`
+>    then `singl --json feature wait --run R --timeout 7200`. Exit `0`: read
+>    `feature status`, choose the next flow. A bead back at `ready`
+>    (`not_attempted`) goes into the next flow.
+> 6. **A rejected or errored flow:** read `flow show`. Then use `flow continue
+>    --id F [--rounds N]` when the findings converge. Never start a new flow for
+>    the same beads, never fix by hand, never commit. If the goal itself was
+>    wrong (a bead's text is wrong), fix the bead text with `beads update`,
+>    then `flow cancel`, then a new `feature flow`.
+> 7. **Review findings.** For each finding of an accepted flow (minor ones
+>    included), decide:
+>    - It must be fixed before the feature ships → `beads create … --deps
+>      discovered-from:<bead>` and `beads dep add --id <target> --on <new>`.
+>      The new bead joins the graph at the next sweep.
+>    - Otherwise → `beads create … --deps discovered-from:<bead>`, outside the
+>      graph.
+> 8. **Land** when `feature status` says `ready_to_land`. First run
+>    `feature land --run R --dry-run`, then `feature land --run R`. On `conflict`
+>    or `hook_failed`: run `feature flow --run R --update`, then land again. On
+>    `check_failed`: run a fix flow for the beads the failure points to, or an
+>    update flow, then land again.
+> 9. **Stopped** (a bead failed and nothing else can run): report to the owner
+>    the failed bead, its flow, the last findings and the branch. Do not
+>    abandon on your own.
+>
+> Never: run two flows in one run at the same time; `flow start` or `queue add`
+> in a run's worktree; work on a bead outside the graph in a run; implement a
+> `needs_decision` bead or guess a decision; close, reopen or reassign a run's
+> beads with `beads close/update`; resolve merge conflicts yourself; push or
+> deploy unless the project config says so; `feature abandon` without the
+> owner's approval.
+
+### 7.2 One line for skill-singularity/SKILL.md
+
+> - Build a feature from beads as one feature run: `beads graph` first, then
+>   `feature start`, one `feature flow` at a time (you choose the split), and
+>   `feature land`. Never hand-fix, never guess a decision, never touch a bead
+>   outside the graph.
+
+### 7.3 Worked example
+
+Graph (from §3.1): epic `px-e1` "Export reports" with children `.1` migration,
+`.2` repository layer, `.3` CSV writer, `.4` API endpoint, `.5` permission
+check, `.6` docs and config flag. Outside the epic: `px-c9` (csv library
+upgrade, needed by `.3`), `px-d1` (decision: delimiter and encoding, needed by
+`.3`). `.5` also needs `px-a4`, which run `fr1` (`feat/roles`) holds.
+
+1. `beads graph` shows: overlap `px-a4` (fr1), decision `px-d1`. The
+   orchestrator asks the owner about `px-d1` now, and notes that `.5` waits for
+   fr1.
+2. `feature start --target px-e1` → `fr2`. It claims 8 beads. `px-d1` and
+   `px-a4` are not claimed.
+3. Plan (the orchestrator's own plan, not stored by the daemon):
+
+   | # | Flow | Beads | Why |
+   |---|---|---|---|
+   | 1 | f41 | `.1` | A migration gets its own flow |
+   | 2 | f42 | `.2` | Medium size, needs `.1` |
+   | 3 | f43 | `px-c9` | A lockfile change has a wide effect, so its own flow |
+   | 4 | f44 | `.3` | After `px-d1` is closed by the owner |
+   | 5 | f45 | `.4` | Core endpoint, the biggest review |
+   | 6 | f46 | `.6` (+ `.5` if fr1 has landed) | Small; same area |
+
+4. f41 accepted in round 2. `feature wait` → `0`, `.1` is `done_on_branch`
+   (`api@1a2b3c4`). f42 accepted. f43 rejected at the round cap (a test is
+   flaky after the upgrade). The orchestrator runs `flow continue --id f43
+   --rounds 2` and the flow is accepted in round 5.
+5. The owner closes `px-d1` ("semicolon, UTF-8 with BOM"). `.3` is `ready`.
+   f44 is accepted.
+6. f45 (`.4`) is accepted with two minor findings: "export loads all rows in
+   memory" and "no rate limit". The orchestrator decides: rows in memory is
+   blocking for real data sizes, so it creates `px-e1.7` with
+   `discovered-from:px-e1.4` and `beads dep add --id px-e1 --on px-e1.7`. At the
+   next sweep `px-e1.7` joins the scope (`scope_log: added`) and is claimed. The
+   rate limit is not blocking, so `px-k2` is created outside the graph.
+7. fr1 has not landed. `.5` is still `blocked_by_run`. f46 runs `.6` and
+   `.7` together (both small, in the same handler). The reviewer reports `.6
+   met`, `.7 not_met`, so the verdict is read as a reject, and round 2 fixes
+   `.7`. The flow is accepted.
+8. The run is `waiting` (only `.5` remains, held by fr1). The orchestrator
+   reports this to the owner. fr1 lands, so `px-a4` closes and `.5` becomes
+   `ready`. f47 runs `.5`. The epic is now `done_on_branch` and the run is
+   `ready_to_land`.
+9. `feature land --dry-run`: `api` merges with no conflict, but `web`
+   conflicts in `CHANGELOG.md` (fr1 also added an entry). The orchestrator runs
+   `feature flow --run fr2 --update`. An agent resolves it with the
+   `merge_rules` and the reviewer accepts. `feature land`: the `ordered-dirs`
+   hook finds `0043_reports.sql` while main now has `0043_roles.sql` from fr1,
+   so the outcome is `hook_failed`. A second update flow renames the migration
+   to `0044`. `feature land` → check green → merged → 9 beads closed in order
+   → workflow removed.
+
+If f43 had stayed rejected and the owner had said "stop": `.3`, `.4`, `.5`,
+`.6` and `.7` cannot be reached. `.2` was already done. The run goes
+`stopped`. The branch keeps `.1` and `.2`, and the orchestrator reports.
+
+## 8. TUI
+
+The Beads view (`F9` repo mode, `F10` project mode, `g i`) gets a **Runs**
+section above the issue list, for the selected project:
+
+- one row per run: id, target, branch, state, progress `5/8`, the live flow;
+- on `enter`: the run's graph as layers, with state icons (the same data as
+  `feature status`), the scope-log entries, and the last land result;
+- `a` jumps to the live flow in the Flows view. `r` refreshes;
+- in the issue list, a bead of a run shows `fr2·on-branch` / `fr2·in-flow`.
+
+Left to the CLI and the orchestrator, on purpose: starting a run, choosing the
+split, starting flows, landing, abandoning. These are decisions or actions
+that cannot be undone. The TUI shows the next command (`ready to land: singl
+feature land --run fr2`) but does not run it.
+
+## 9. Build order
+
+| # | Milestone | Needs | Tests | User-visible result |
+|---|---|---|---|---|
+| M1 | `beads graph`: closure (§2.2), layers, states from bd, overlaps from `singl.run` metadata, cycle error | — | Closure and layering on fixture graphs (epic, a child target, an outside dependency, a dependent that must stay out, a cycle, a decision); a CLI harness with fake bd (`internal/beads/beadstest/fake.go`) | An orchestrator can see and split a graph today, by hand, with plain `flow start --bead` |
+| M2 | Run record and store; `feature start/status/list/abandon`; claims and release; live-scope sweep; `flow start`/`queue add` refused in a run's worktree | M1 | Store round-trip and restart; claim rollback on failure; scope add and remove; abandon restores the prior status | Runs exist and own their beads. Overlaps are real. |
+| M3 | `feature flow` (multi-bead goal, readiness rule, one live flow per run); verdict `beads` field and its rules; lifecycle "mark on branch"; `feature wait` | M2 | Verdict table of §3.3 case by case; the lifecycle marks once across restart; partial flow; `flow continue` in a run | A whole feature can be built on one branch |
+| M4 | `feature land` in stop mode: dry run, update, check, merge styles, CAS on the default ref, close in order, cleanup; land lock; `--update` flows; `feature_runs` config (check, branch template, merge style, house rules, merge rules) | M3 | Temp git repos: conflict, check failure, default moved during land, a repo with no commits, squash/merge/ff, the default branch checked out or not | One-command landing |
+| M5 | Pre-land hooks (`run`, `ordered_prefix`); runtime slots and env; setup/teardown; `exclusive` check; `land.auto`; `land.push` | M4 | Hook env and failure; slot allocation and release; env reaches agents and the check | Parallel runs that do not share ports or DBs; merge when green |
+| M6 | TUI Runs section | M2 (rows), M3 (flows) | View tests as in `internal/app/views/beads_test.go` | Runs are visible in the TUI |
+
+Each milestone updates prime.md and the help text (`cmd/singl/cmd_help.go`) for
+its own commands. The prime.md text of §7.1 goes in with M3, and the land
+steps with M4.
+
+## 10. Open questions for the owner
+
+1. **Claim all beads at `feature start`, or each bead at its flow start?**
+   Recommendation: at start (§2.7). Ownership is clear early, and overlaps show
+   before work begins. The cost: beads show `in_progress` before anyone works
+   on them. The `singl.state=queued` metadata says so.
+2. **Land into the local default branch or into `origin/<default>`?**
+   Recommendation: local, with `land.push: false` by default, and a run branch
+   cut from the local default (`workflows create --base local`). Today a
+   workflow is cut from `origin/<default>`, and that can miss local commits (as
+   this branch does).
+3. **Default merge style.** Recommendation: `merge` (a real `--no-ff` merge
+   commit, so one feature is one merge to revert). `squash` and `ff` as options.
+4. **Partial acceptance.** Is "accept with a `not_attempted` bead" allowed
+   (§3.3)? Recommendation: yes. `not_met` and missing beads are always read as
+   reject.
+5. **May pre-land hooks change files** (for example, renumber migrations) and
+   have the daemon commit the result? Recommendation: not in v1. Hooks only
+   detect, and an update flow fixes and gets a review.
+6. **Config in `projects.json` only, or also a file in the repo** (for
+   example `.singularity/feature-runs.json`, versioned with the code)?
+   Recommendation: `projects.json` only in v1. `house_rules_file` already lets
+   the rules text live in the repo.
+7. **Refuse plain `flow start`/`queue add` inside a run's worktree?**
+   Recommendation: yes. Without that, rule 4 (one flow at a time) cannot be
+   enforced.
+8. **Decision marking:** only `decision`-type beads, or also a label such as
+   `needs-decision` on the bead itself? Recommendation: decision beads only.
+   They give the owner one place to write the decision, and bd already blocks
+   dependents on them.
+9. **Auto-claim beads that join the scope mid-run** (§2.3)? Recommendation:
+   yes, and `status` shows them as `added since start`.
+
+## 11. Out of scope
+
+- A daemon-started, autonomous orchestrator. The commands above are the tools
+  such an agent would use later. Nothing here assumes a person or a Claude
+  session at the other end, but nothing here starts one.
+- Working on beads outside a target's graph inside a run.
+- Parallel flows in one worktree, or two flows of one run at the same time.
+- Deploying. A deploy can only be the owner's `after_land` command.
+
+## Appendix A — bd 1.3.4 behaviour, tested
+
+These were run in `/tmp/bdplan/repo` (a new git repo, `bd init --non-interactive
+--prefix ft`, `HOME` set to a temp dir). Graph: epic `ft-njj` with children
+`.1`–`.4`. `.2` needs `.1`, `.3` needs `.2` and `.4`, `.4` needs `ft-86g`
+(outside the epic). `ft-59s` (outside) needs `.2`.
+
+**A.1 Version.** `bd --version` → `bd version 1.3.4 (7ef2fd05e)`.
+
+**A.2 `bd show <epic> --json` does not list children.** It gives only
+`"dependent_count": 4, "dependency_count": 0`. Children come from
+`bd dep list ft-njj --direction up --json`, each with
+`"dependency_type": "parent-child"`.
+
+**A.3 A child lists its parent as a dependency.**
+`bd list --all --json --limit 0` gives, for `ft-njj.3`:
+`[{"issue_id":"ft-njj.3","depends_on_id":"ft-njj.4","type":"blocks"},
+{"issue_id":"ft-njj.3","depends_on_id":"ft-njj.2","type":"blocks"},
+{"issue_id":"ft-njj.3","depends_on_id":"ft-njj","type":"parent-child"}]`.
+One call gives every edge.
+
+**A.4 `bd graph` is the connected component, not the scope.**
+`bd graph ft-njj --json` → `layout.Layers`:
+`[["ft-86g","ft-njj","ft-njj.1"],["ft-njj.2","ft-njj.4"],["ft-59s","ft-njj.3"]]`.
+`ft-59s`, which *depends on* the epic's work, is included. The epic itself is
+in layer 0.
+
+**A.5 `bd dep tree` goes up through parents and not down into an epic.**
+`bd dep tree ft-njj` → only `ft-njj: Epic: export reports [P2] (open) [READY]`.
+`bd dep tree ft-njj.3` → includes `ft-njj: Epic ... [parent-child]`.
+
+**A.6 `in_progress` keeps dependents blocked.** With `BD_ACTOR=singularity bd
+update ft-njj.1 --claim`, `bd ready --json` → `['ft-njj', 'ft-86g']`
+(`.2` is not ready). `bd close ft-njj.2` → `cannot close blocked issue:
+ft-njj.2 is blocked by [ft-njj.1] (use --force to override)`, exit 1. Note: an
+epic with open children is still listed by `bd ready`.
+
+**A.7 A custom status does not unblock, even with category `done`.**
+`bd config set status.custom "on_branch:wip"`, then
+`bd update ft-njj.1 --status on_branch` → `.2` is not ready, and its close is
+refused. With `on_branch:done`: `bd ready` → `['ft-njj', 'ft-86g']`, the close
+is refused in the same way, and `ft-njj.1` disappears from the default
+`bd list`. `bd statuses --json` lists the built-in statuses and their
+categories.
+
+**A.8 Labels and metadata on an `in_progress` bead, and queries.**
+`bd update ft-njj.1 --status in_progress --add-label singl:on-branch
+--set-metadata singl.run=fr3 --set-metadata singl.branch=feat/export-reports
+--set-metadata singl.commit=abc123` → exit 0.
+`bd list --has-metadata-key singl.run --json` →
+`[('ft-njj.1', 'in_progress', ['singl:on-branch'], {'singl.run': 'fr3', ...})]`.
+`bd list --metadata-field singl.run=fr3 --status in_progress --json` →
+`['ft-njj.1']`.
+
+**A.9 bd protects a claimed bead from other actors.** As `BD_ACTOR=owner`:
+`bd close ft-njj.1` → `cannot close ft-njj.1: assignee is "singularity", actor
+is "owner"; reclaim or use --force to override` (exit 1).
+`bd update ft-njj.1 --assignee owner` → `cannot reassign ft-njj.1: held by
+"singularity" (in_progress) ...` (exit 1). Adding a label is allowed (exit 0).
+`bd update --if-status open ...` on an `in_progress` bead → exit 13, nothing
+written.
+
+**A.10 The beads database is not in git.** `.beads/.gitignore` lists `dolt/`,
+`embeddeddolt/`, `*.lock` and other files. The storage is Dolt.
+
+**A.11 `--claim` takes a 5-minute lease.** After `bd update ft-86g --claim`:
+`bd show ft-86g --long` → `Lease: expires in 4 mins (heartbeat just now)`.
+`bd reclaim --help`: "reverts in_progress issues whose lease has gone stale
+back to ready", with a default grace of `--older-than 10m`. A status and
+assignee set with plain `bd update` has no lease. That is the reason why
+singularity's `Claim` does not use `--claim` (`internal/beads/commands.go:189-196`).
+
+**A.12 Decision beads.** `bd q "Decide: CSV delimiter and encoding" -t
+decision` → `ft-3q1`, `issue_type: decision`. `bd dep add ft-njj.4 ft-3q1`
+blocks `.4`. bd also has `bd gate create --type=human --blocks <id>`. We do not
+use it: the owner closes a gate with `bd gate resolve`, and a gate has no
+place for the decision text.
+
+**A.13 Dependency types** (`bd dep add --help`): `blocks|tracks|related|
+parent-child|discovered-from|until|caused-by|validates|relates-to|supersedes`.
+The default is `blocks`, "which excludes the dependent from bd ready".
+`bd create --waits-for` adds a `waits-for` edge.
