@@ -3,6 +3,8 @@
 BINARY_NAME=singularity
 BUILD_DIR=build
 VERSION=0.0.1
+# GOPATH is usually not exported; empty, the install targets would write to /bin.
+GOPATH ?= $(shell go env GOPATH)
 
 help: ## Show this help message
 	@echo "Git Frontend - Makefile"
@@ -20,6 +22,7 @@ build-singl: ## Build singl CLI binary only
 
 install-singl: build-singl ## Install singl to GOPATH/bin
 	install $(BUILD_DIR)/singl $(GOPATH)/bin/
+	@echo "Installed singl to $(GOPATH)/bin/"
 
 run: ## Run the application
 	go run ./cmd/singularity
@@ -41,6 +44,7 @@ fmt: ## Format code
 install: build ## Install binaries to GOPATH/bin
 	install $(BUILD_DIR)/$(BINARY_NAME) $(GOPATH)/bin/
 	install $(BUILD_DIR)/singl $(GOPATH)/bin/
+	@echo "Installed $(BINARY_NAME) and singl to $(GOPATH)/bin/"
 
 # Development helpers
 deps: ## Download dependencies
