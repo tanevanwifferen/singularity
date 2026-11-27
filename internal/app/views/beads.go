@@ -161,6 +161,12 @@ func (v *BeadsView) SetRepoPath(path string) {
 	v.viewBase = base
 }
 
+// ProjectRepos is the repos of the view's project.
+func (v *BeadsView) ProjectRepos() []BeadsRepo { return v.repos }
+
+// SetProjectRepos replaces the repos of the view's project after a rescan.
+func (v *BeadsView) SetProjectRepos(repos []BeadsRepo) { v.repos = repos }
+
 // ID identifies this view in a BeadsReadyMsg.
 func (v *BeadsView) ID() uint64 { return v.id }
 

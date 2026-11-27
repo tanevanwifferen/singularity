@@ -28,9 +28,10 @@ func TestHelperHerdrDriver(t *testing.T) {
 }
 
 // The decorator's paragraph and environment must reach the agent whatever
-// backend runs it. Every program is a stub, hc included: claude and pi are
-// children of the engine, but herdr's claude runs in an hc terminal, which
-// gets only what terminal.run carries.
+// backend runs it, next to the ask_questions tool on the backends that can
+// load it. Every program is a stub, hc included: claude and pi are children of
+// the engine, but herdr's claude runs in an hc terminal, which gets only what
+// terminal.run carries.
 func TestDecoratorReachesEveryBackend(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stubs are shell scripts")
@@ -48,7 +49,8 @@ func TestDecoratorReachesEveryBackend(t *testing.T) {
 				}
 			}
 			for _, name := range []string{"claude", "pi"} {
-				stub(name, `printf %s "$BEADS_DIR" > '`+dir+`/agent.env'; exec cat > '`+dir+`/agent.stdin'`)
+				stub(name, `echo "$*" > '`+dir+`/agent.args'; printf %s "$MCP_TOOL_TIMEOUT" > '`+dir+`/agent.mcp'
+printf %s "$BEADS_DIR" > '`+dir+`/agent.env'; exec cat > '`+dir+`/agent.stdin'`)
 			}
 			stub("singularity", `SINGL_TEST_HERDR_DRIVER=1 exec '`+os.Args[0]+
 				`' -test.run='^TestHelperHerdrDriver$' -- "$@"`)
@@ -80,6 +82,7 @@ cat '`+fixtures+`'/$f.json
 
 			eng := engine.New(1)
 			t.Cleanup(eng.Shutdown)
+			eng.SetQuestionBridge(engine.QuestionBridge{Binary: "/bin/true", Server: "unix:///nowhere"})
 			r := NewEngineRunner(eng)
 			r.SetTaskDecorator(func(context.Context, Task) (string, []string) {
 				return paragraph, []string{"BEADS_DIR=" + beadsDir}
@@ -90,15 +93,19 @@ cat '`+fixtures+`'/$f.json
 				t.Fatalf("StartTask: %v", err)
 			}
 
-			var prompt, env string
+			var prompt, env, args, mcpTimeout string
 			deadline := time.Now().Add(20 * time.Second)
 			for {
 				if backend == "herdr" {
-					prompt, env = hcDelivery(dir)
+					got := hcDelivery(dir)
+					prompt, env, args, mcpTimeout = got.prompt, got.beadsDir, got.args, got.mcpTimeout
 				} else {
-					in, _ := os.ReadFile(filepath.Join(dir, "agent.stdin"))
-					got, _ := os.ReadFile(filepath.Join(dir, "agent.env"))
-					prompt, env = string(in), string(got)
+					read := func(name string) string {
+						data, _ := os.ReadFile(filepath.Join(dir, name))
+						return string(data)
+					}
+					prompt, env = read("agent.stdin"), read("agent.env")
+					args, mcpTimeout = read("agent.args"), read("agent.mcp")
 				}
 				if strings.Contains(prompt, paragraph) {
 					break
@@ -114,19 +121,30 @@ cat '`+fixtures+`'/$f.json
 			if env != beadsDir {
 				t.Errorf("agent BEADS_DIR = %q, want %q", env, beadsDir)
 			}
+			// pi ships without MCP.
+			if hasTool := strings.Contains(args, "--mcp-config"); hasTool != (backend != "pi") {
+				t.Errorf("ask_questions tool loaded = %v; agent args: %s", hasTool, args)
+			}
+			if backend != "pi" && mcpTimeout == "" {
+				t.Error("the agent has no MCP_TOOL_TIMEOUT")
+			}
 		})
 	}
 }
 
-// hcDelivery is what the stub hc was told: the text typed into the terminal
-// and the BEADS_DIR the terminal was created with.
-func hcDelivery(dir string) (prompt, beadsDir string) {
+// hcSeen is what the stub hc was told: the text typed into the terminal, and
+// the command and environment the terminal was created with.
+type hcSeen struct{ prompt, beadsDir, args, mcpTimeout string }
+
+func hcDelivery(dir string) hcSeen {
+	var seen hcSeen
 	data, _ := os.ReadFile(filepath.Join(dir, "hc.log"))
 	for _, line := range strings.Split(string(data), "\n") {
 		var req struct {
 			Method string `json:"method"`
 			Params struct {
 				Text string            `json:"text"`
+				Argv []string          `json:"argv"`
 				Env  map[string]string `json:"env"`
 			} `json:"params"`
 		}
@@ -135,10 +153,11 @@ func hcDelivery(dir string) (prompt, beadsDir string) {
 		}
 		switch req.Method {
 		case "terminal.run":
-			beadsDir = req.Params.Env["BEADS_DIR"]
+			seen.beadsDir, seen.mcpTimeout = req.Params.Env["BEADS_DIR"], req.Params.Env["MCP_TOOL_TIMEOUT"]
+			seen.args = strings.Join(req.Params.Argv, " ")
 		case "terminal.send":
-			prompt += req.Params.Text
+			seen.prompt += req.Params.Text
 		}
 	}
-	return prompt, beadsDir
+	return seen
 }

@@ -333,7 +333,7 @@ func (m *Model) registerCommonViews(router *Router, repoPath string, startFKey i
 
 	// Beads: a tab after Config once its beads are ready, else only in
 	// the Git submenu.
-	m.registerBeadsView(router, repoPath, fkey(startFKey+6))
+	m.registerBeadsView(router, repoPath, fkey(startFKey+7))
 
 	// Git operations submenu views (no F-key shortcut)
 	syncView := views.NewSyncView(repoPath)
@@ -760,7 +760,7 @@ func (m Model) handleProjectReposUpdatedMsg(msg views.ProjectReposUpdatedMsg) (t
 	if wv := m.getWorkflowsView(); wv != nil {
 		wv.ReloadWorkflows()
 	}
-	return m, nil
+	return m, m.beadsReposChangedCmd()
 }
 
 // handleConfigSavedMsg reloads the main config and models config after the

@@ -28,9 +28,7 @@ func (m *Model) registerBeadsView(router *Router, repoPath, tabKey string) {
 		if handle := m.activeHandle(); handle != "" {
 			target = service.BeadsTarget{Project: handle}
 			name = m.proj.Name
-			for _, r := range m.proj.Repos {
-				repos = append(repos, views.BeadsRepo{Name: r.Name, Path: r.Path})
-			}
+			repos = m.beadsRepos()
 		}
 	}
 	router.Register(beadsViewName, views.NewBeadsView(target, name, repos))
@@ -52,6 +50,28 @@ func (m *Model) beadsProbeCmd() tea.Cmd {
 		return bv.ProbeCmd()
 	}
 	return nil
+}
+
+// beadsRepos is the selected project's repos as the Beads view takes them.
+func (m *Model) beadsRepos() []views.BeadsRepo {
+	var repos []views.BeadsRepo
+	if m.proj != nil {
+		for _, r := range m.proj.Repos {
+			repos = append(repos, views.BeadsRepo{Name: r.Name, Path: r.Path})
+		}
+	}
+	return repos
+}
+
+// beadsReposChangedCmd follows a repo rescan: the view takes the new repo
+// list, and asks again, because where the beads are may have changed with it.
+func (m *Model) beadsReposChangedCmd() tea.Cmd {
+	bv := m.getBeadsView()
+	if bv == nil || bv.Target().Project == "" {
+		return nil
+	}
+	bv.SetProjectRepos(m.beadsRepos())
+	return m.beadsProbeCmd()
 }
 
 // handleBeadsMsg routes the messages of the Beads view. handled is false for

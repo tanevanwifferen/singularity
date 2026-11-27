@@ -92,9 +92,10 @@ func TestBeadsBecomesATabWhenReady(t *testing.T) {
 	}
 	staleProbe := messages(m.beadsProbeCmd())
 	deliver(t, m, staleProbe...)
-	if !isTab(m) || m.router.ViewKey("Beads") != "f9" {
-		t.Fatalf("ready beads: tab=%v key=%q, want a tab on f9", isTab(m), m.router.ViewKey("Beads"))
+	if !isTab(m) || m.router.ViewKey("Beads") != "f10" {
+		t.Fatalf("ready beads: tab=%v key=%q, want a tab on f10", isTab(m), m.router.ViewKey("Beads"))
 	}
+	assertOwnKeys(t, m)
 
 	// b is not initialised: no tab, reachable under g, i. A late "ready"
 	// from a's view must not promote b's.
@@ -123,8 +124,43 @@ func TestBeadsRepoModeKey(t *testing.T) {
 		t.Fatalf("repo mode view = %+v", bv)
 	}
 	deliver(t, m, views.BeadsReadyMsg{View: bv.ID()})
-	if m.router.ViewKey("Beads") != "f8" {
-		t.Errorf("repo mode key = %q, want f8", m.router.ViewKey("Beads"))
+	if m.router.ViewKey("Beads") != "f9" {
+		t.Errorf("repo mode key = %q, want f9", m.router.ViewKey("Beads"))
+	}
+	assertOwnKeys(t, m)
+}
+
+// assertOwnKeys checks that no tab's F-key opens another view: a promoted
+// Beads tab must not take the key of a tab that is already there.
+func assertOwnKeys(t *testing.T, m *Model) {
+	t.Helper()
+	for _, name := range m.router.TopLevelViewNames() {
+		if key := m.router.ViewKey(name); key != "" && m.router.keyToView[key] != name {
+			t.Errorf("%s shows key %s, which opens %s", name, key, m.router.keyToView[key])
+		}
+	}
+}
+
+// A repo rescan can add and remove repos. The Beads view takes the new list
+// (it is what an action offers to run in) and asks again whether the beads
+// are ready.
+func TestBeadsViewFollowsRepoRescan(t *testing.T) {
+	m := twoProjectModel(t, service.BeadsReady)
+	bv := m.getBeadsView()
+	info := &service.ProjectInfo{Repos: []service.RepoSummary{
+		{Name: "a", Path: "/src/a"}, {Name: "nested", Path: "/src/a/nested"},
+	}}
+	if pv := m.getProjectView(); pv == nil {
+		m.projectMode = true
+		m.loadProject()
+		bv = m.getBeadsView()
+	}
+	deliver(t, m, views.ProjectReposUpdatedMsg{Info: info})
+	if got := bv.ProjectRepos(); len(got) != 2 || got[1] != (views.BeadsRepo{Name: "nested", Path: "/src/a/nested"}) {
+		t.Errorf("repos after the rescan = %+v", got)
+	}
+	if !isTab(m) {
+		t.Error("the rescan did not ask again whether the beads are ready")
 	}
 }
 

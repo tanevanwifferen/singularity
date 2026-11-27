@@ -52,7 +52,7 @@ const mcpToolTimeoutMS = "2147483647"
 const mcpServerName = "singularity"
 
 // builtinQuestionTool is claude's own ask-the-user tool. In an interactive
-// session it opens a dialog in the pane, which nobody is watching: herdr
+// session it opens a dialog in the terminal, which nobody is watching: hc
 // reports the agent blocked and the turn fails. It is switched off wherever
 // ask_questions is on, so a question can only take the route the operator
 // sees.

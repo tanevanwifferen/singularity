@@ -861,8 +861,8 @@ unfinished, else `success`; skipped jobs are ignored unless all were skipped (`s
   content goes through an agent — including a one-line config flip or a
   mechanical rename across files. "It's only one line" is exactly how an
   orchestrator ends up with an untracked, unreviewed diff no task accounts for.
-- The TUI has a **Beads view** for the selected project — `F8` in repo mode,
-  `F9` in project mode when its beads are `ready`, and always under `g`, `i`:
+- The TUI has a **Beads view** for the selected project — `F9` in repo mode,
+  `F10` in project mode when its beads are `ready`, and always under `g`, `i`:
   `j`/`k` move, `enter` details, `f` open/ready/all, `r` refresh, `v` opens
   `bv`, `i` offers install or init behind a confirmation showing the exact
   command.
