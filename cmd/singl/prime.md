@@ -388,7 +388,8 @@ With `--bead` the daemon builds the title and goal from the issue
 (description, acceptance criteria, design, notes, dependency ids), appending
 `--prompt` as extra instructions. It looks the bead up in the project that
 owns `--workdir` (a worktree maps to its project), not in your cwd; a
-`--project` that does not own `--workdir` exits `2` and names both. `--bead`
+`--project` that does not own `--workdir` exits `2` and names both (so does a
+`--file` task's `project`, and nothing of the batch is queued). `--bead`
 and `--jira` together exit `2`, as do `queue add --bead` and `--use-worktree`
 (a merge-back that fails still ends a task `done`, so the bead would close
 with the work unmerged). The lifecycle runs daemon-side, so it happens
@@ -396,11 +397,13 @@ whether or not you are waiting:
 
 | When | The bead |
 |---|---|
-| `flow start --bead` / `queue add --bead` | `in_progress`, assigned to the actor `singularity` (refused if another actor holds it, or if it is closed) |
+| `flow start --bead` / `queue add --bead` | `in_progress`, assigned to the actor `singularity` (refused if another actor holds it, if it is closed, or if an open `blocks` / `conditional-blocks` dependency blocks it — so queue a blocked bead only after its blocker has closed) |
 | flow `accepted` **and** its commit task `done` | closed; the reason carries the commit hash |
 | flow `rejected` / `errored` / `cancelled`, or accepted with a commit step that did not succeed | stays `in_progress`; a comment names the flow and how it ended |
 | `queue add --bead` task `done` | closed with the commit hash (the daemon adds "commit your work" to the prompt itself) |
 | that task `failed` / `cancelled` / `skipped` | stays `in_progress`; a comment |
+| should close, but the work made **no new commit** | stays `in_progress`; a comment says so |
+| should close, but bd refuses (a blocker or open child added during the work, another actor took it) | stays `in_progress`; a comment gives bd's reason, the commit and the `beads close --force` command. Not retried by itself |
 
 A `flow continue` or `queue retry` is reported again when it ends again, so a
 later success closes the bead. `flow show|list` and `queue show|list` carry
@@ -408,7 +411,11 @@ the bead id (`bead_id` in JSON). Agents that flows and queued tasks spawn in a
 `ready` repo are told so at the end of their prompt (the project, the beads
 directory, `bd prime`, and to file follow-ups with `bd create` instead of
 TODO comments) and get `BEADS_DIR` set, so their raw `bd` reaches the right
-database.
+database: for work on a bead, that bead's workspace; otherwise the only one,
+or the one of the repository the work directory is in. In a workflow
+directory that spans several per-repo workspaces, work without a bead gets no
+`BEADS_DIR`: the paragraph names them all, and `bd` picks by the worktree it
+runs in.
 
 Verbs:
 
@@ -430,7 +437,10 @@ a repo outside any project), `beads_dir` (absolute) and `resolved_from`
 (`flag` | `env` | `config` | `cwd`); markdown starts with a header line naming
 project and prefix. Without `--project`/`--repo` the cwd's git root is used,
 which exists for humans: when stdout is not a terminal, one warning line on
-stderr names the project it resolved to (the exit code does not change). When
+stderr names the project it resolved to (the exit code does not change). The
+one exception is `beads install`, which is about the host `singl` runs on and
+has no cwd fallback: without `--project`/`--repo` the three fields are there
+and empty, and the header says `this host`. When
 several repos of a project have their own beads, an issue id picks its
 workspace by prefix, and `beads create` needs `--repo-name <repo>` (or
 `--repo <path>`).
@@ -925,11 +935,22 @@ unfinished, else `success`; skipped jobs are ignored unless all were skipped (`s
   the agent's process but leave its checkout and branch on disk. Clean them
   up yourself with the TUI's Worktrees view or `git worktree remove`/`prune`.
 
-- **Beads gaps.** The commit hash in a close reason is the HEAD of the work
-  directory once the commit step is `done` (in a workflow directory: the HEAD
-  of each repo committed to since the work started). When the commit step had
-  nothing to commit, that is the earlier commit. A `bd` failure during the
-  lifecycle is retried with a growing delay and only logged by the daemon.
+- **Beads gaps.** "A new commit" means: a repository in the work directory
+  gained a commit between the start of the work (a flow's start, a queued
+  task's first agent) and its end. The close reason names the newest such
+  commit (in a workflow directory: one for each repo that gained one). It does
+  not prove who made the commit: anything else committed in the same directory
+  meanwhile counts, and a commit step that left changes uncommitted after an earlier round had
+  committed still closes the bead. A held bead (no new commit, or bd refused
+  the close) is only reported again after another ending, such as a
+  `queue retry`. Other `bd` failures during the lifecycle are retried with a
+  growing delay and only logged by the daemon.
+- Only open `blocks` / `conditional-blocks` dependencies are refused at start.
+  An epic with open children is accepted; bd then refuses the close, which the
+  comment on the bead reports.
+- In the TUI, a project without a daemon handle (found from a path, not
+  configured) has no project-wide beads: the Beads view shows the selected
+  repository and follows `[` / `]`.
 - The daemon claims and closes beads as the actor `singularity`, and bd
   refuses to let anyone else close or reassign such an `in_progress` bead:
   use `beads close --force` to close one by hand.

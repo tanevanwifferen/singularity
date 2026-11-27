@@ -554,7 +554,7 @@ func (m *Model) switchToProjectRepo(idx int) tea.Cmd {
 	m.statusMsg = fmt.Sprintf("Switched to repo: %s", repo.Name)
 
 	// Re-init the active view so it reloads data for the new repo
-	return m.router.ActiveView().Init()
+	return tea.Batch(m.router.ActiveView().Init(), m.beadsProbeCmd())
 }
 
 // activeRepoName returns the name of the currently active repo in project mode.
@@ -580,6 +580,12 @@ func (m Model) Init() tea.Cmd {
 
 // Update handles messages and updates the model
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// Beads messages reach their view whatever is on screen, the quit
+	// dialog included.
+	if next, cmd, handled := m.handleBeadsMsg(msg); handled {
+		return next, cmd
+	}
+
 	// Handle quit confirmation dialog (works with or without router)
 	if m.showQuitConfirm {
 		switch msg := msg.(type) {
@@ -657,8 +663,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleProjectReposUpdatedMsg(msg)
 	case views.ViewChangeMsg:
 		return m.handleViewChangeMsg(msg)
-	case views.BeadsReadyMsg:
-		return m.handleBeadsReadyMsg(msg)
 	}
 
 	// Delegate to router

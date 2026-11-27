@@ -52,8 +52,28 @@ func (s *localBeadsService) lookupBead(ctx context.Context, workDir, projectArg,
 			"bead %s is already closed; reopen it first (`singl beads update %s--id %s --status open`)",
 			id, targetFlag(res), id)}
 	}
+	if blockers := openBlockers(issue); len(blockers) > 0 {
+		return nil, errFromSentinel{sentinel: service.ErrConflict, original: fmt.Errorf(
+			"bead %s is blocked by %s: bd refuses to close a blocked issue, so it would stay open after the work. "+
+				"Finish the blockers first, or remove a dependency that is wrong (`singl beads dep remove %s--id %s --on %s`)",
+			id, strings.Join(blockers, ", "), targetFlag(res), id, blockers[0])}
+	}
 	issue.Repo = ws.Repo
 	return &beadWork{res: res, ws: ws, issue: issue}, nil
+}
+
+// openBlockers lists the unfinished issues that make bd refuse to close
+// this one. It takes the dependency kinds bd's close guard does: a child of
+// a blocked parent can be closed.
+func openBlockers(issue *beads.Issue) []string {
+	var out []string
+	for _, d := range issue.Dependencies {
+		kind := d.Kind()
+		if (kind == "blocks" || kind == "conditional-blocks") && d.Status != "" && d.Status != "closed" {
+			out = append(out, d.TargetID())
+		}
+	}
+	return out
 }
 
 func targetFlag(res *beads.Resolution) string {
@@ -125,29 +145,4 @@ func (s *localBeadsService) CommentAsDaemon(ctx context.Context, beadsDir, id, t
 		_, err := s.runner.Comment(ctx, ws, id, text, beads.Actor)
 		return err
 	})
-}
-
-// AgentContext is what an agent the daemon spawns in workDir is given: the
-// paragraph to append to its prompt and the environment that makes its bd
-// reach the right database. Both are empty unless that directory's beads
-// are ready.
-func (s *localBeadsService) AgentContext(ctx context.Context, workDir string) (paragraph string, env []string) {
-	res, err := s.ResolvePath(ctx, workDir)
-	if err != nil || res.State != beads.StateReady || len(res.Workspaces) == 0 {
-		return "", nil
-	}
-	// resolveScope has put the workspace of workDir's repo first.
-	primary := res.Primary()
-	var others []string
-	if !insideRepo(workDir, primary.Dir, s.mainRepo) {
-		for _, ws := range res.Workspaces[1:] {
-			others = append(others, ws.BeadsDir)
-		}
-	}
-	return beads.AgentParagraph(res.Project, primary.BeadsDir, others...), []string{"BEADS_DIR=" + primary.BeadsDir}
-}
-
-func insideRepo(path, repoDir string, mainRepo beads.MainRepoFunc) bool {
-	main := mainOf(path, mainRepo)
-	return main == repoDir || strings.HasPrefix(main, repoDir+string(filepath.Separator))
 }

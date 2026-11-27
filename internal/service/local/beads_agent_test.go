@@ -6,6 +6,7 @@ package local
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"gitlab.com/tanevanwifferen1/singularity/internal/beads/beadstest"
 	"gitlab.com/tanevanwifferen1/singularity/internal/engine"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
+	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
 
 // The paragraph is appended only when the work directory's beads are ready,
@@ -26,13 +28,13 @@ func TestAgentContextOnlyWhenReady(t *testing.T) {
 	env := newBeadsEnv(t)
 
 	// Not initialised: nothing at all.
-	if p, e := env.beads.AgentContext(ctx, env.api); p != "" || e != nil {
+	if p, e := env.beads.AgentContext(ctx, env.api, ""); p != "" || e != nil {
 		t.Errorf("not initialised: %q %v", p, e)
 	}
 
 	apiBeads := beadstest.Workspace(t, env.api, "api")
 	env.beads.cache.clear()
-	paragraph, vars := env.beads.AgentContext(ctx, env.api)
+	paragraph, vars := env.beads.AgentContext(ctx, env.api, "")
 	if paragraph != beads.AgentParagraph("proj-x", apiBeads) {
 		t.Errorf("paragraph = %q", paragraph)
 	}
@@ -46,28 +48,46 @@ func TestAgentContextOnlyWhenReady(t *testing.T) {
 	// Each repo of a per-repo project gets its own workspace.
 	webBeads := beadstest.Workspace(t, env.web, "web")
 	env.beads.cache.clear()
-	if _, vars := env.beads.AgentContext(ctx, env.web); len(vars) != 1 || vars[0] != "BEADS_DIR="+webBeads {
+	if _, vars := env.beads.AgentContext(ctx, env.web, ""); len(vars) != 1 || vars[0] != "BEADS_DIR="+webBeads {
 		t.Errorf("web env = %v", vars)
 	}
-	// A workflow directory spanning both is told about both.
+	// A workflow directory spanning both is told about both, and pinned to
+	// neither: bd picks by the worktree it runs in.
 	base := t.TempDir()
 	beadstest.Git(t, env.api, "worktree", "add", "-q", "-b", "feat", filepath.Join(base, "api"))
 	beadstest.Git(t, env.web, "worktree", "add", "-q", "-b", "feat", filepath.Join(base, "web"))
-	paragraph, vars = env.beads.AgentContext(ctx, base)
-	if len(vars) != 1 || !strings.Contains(paragraph, apiBeads) || !strings.Contains(paragraph, webBeads) {
-		t.Errorf("workflow dir: %v %q", vars, paragraph)
+	paragraph, vars = env.beads.AgentContext(ctx, base, "")
+	if vars != nil {
+		t.Errorf("workflow dir was pinned to one workspace: %v", vars)
+	}
+	if paragraph != beads.SpanningAgentParagraph("proj-x", []string{apiBeads, webBeads}) {
+		t.Errorf("workflow dir paragraph: %q", paragraph)
+	}
+	// Work on a bead is pinned to the bead's workspace, whichever repo is
+	// listed first, and wherever the agent starts.
+	for _, dir := range []string{base, filepath.Join(base, "api")} {
+		paragraph, vars = env.beads.AgentContext(ctx, dir, webBeads)
+		if len(vars) != 1 || vars[0] != "BEADS_DIR="+webBeads {
+			t.Errorf("bead work in %s: env = %v", dir, vars)
+		}
+		if paragraph != beads.AgentParagraph("proj-x", webBeads, apiBeads) {
+			t.Errorf("bead work in %s: paragraph = %q", dir, paragraph)
+		}
 	}
 
 	// A directory with no beads, and a machine with no bd.
 	plain := t.TempDir()
-	if p, e := env.beads.AgentContext(ctx, plain); p != "" || e != nil {
+	if p, e := env.beads.AgentContext(ctx, plain, ""); p != "" || e != nil {
 		t.Errorf("plain dir: %q %v", p, e)
 	}
 	beadstest.NoBd(t)
 	env.beads.cache.clear()
 	env.beads.version.clear()
-	if p, e := env.beads.AgentContext(ctx, env.api); p != "" || e != nil {
+	if p, e := env.beads.AgentContext(ctx, env.api, ""); p != "" || e != nil {
 		t.Errorf("no bd: %q %v", p, e)
+	}
+	if p, e := env.beads.AgentContext(ctx, env.api, apiBeads); p != "" || e != nil {
+		t.Errorf("no bd, bead work: %q %v", p, e)
 	}
 }
 
@@ -98,7 +118,7 @@ func spawnThroughDaemon(t *testing.T, svc *localBeadsService, workDir, script st
 	t.Cleanup(eng.Shutdown)
 	runner := queue.NewEngineRunner(eng)
 	runner.SetTaskDecorator(func(ctx context.Context, task queue.Task) (string, []string) {
-		return svc.AgentContext(ctx, task.WorkDir)
+		return svc.AgentContext(ctx, task.WorkDir, task.BeadsDir)
 	})
 	off := false
 	id, err := runner.StartTask(context.Background(), queue.Task{
@@ -250,5 +270,58 @@ func TestRealBdProjectRootNeedsBeadsDir(t *testing.T) {
 	out := listedTitles(t, spawnThroughDaemon(t, svc, sub, script))
 	if !strings.Contains(out, "seen-from-the-sub-repo") {
 		t.Errorf("the agent cannot reach the project's beads:\n%s", out)
+	}
+}
+
+// With the real bd: it refuses to close a blocked issue. lookupBead refuses
+// such a bead up front, and a blocker added during the work is recognised as
+// a refusal when the daemon tries to close.
+func TestRealBdBlockedBead(t *testing.T) {
+	if _, err := exec.LookPath("bd"); err != nil {
+		t.Skip("bd is not on PATH")
+	}
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	repo := filepath.Join(tmp, "repo")
+	beadstest.GitRepo(t, repo)
+	realBd(t, repo, "blk", "the work")
+	svc := newBeadsService(newProjectService(nil, nil))
+	ctx := context.Background()
+	target := service.BeadsTarget{Repo: repo}
+	listed, err := svc.List(ctx, target, service.BeadsListFilter{})
+	if err != nil || len(listed.Issues) != 1 {
+		t.Fatalf("list: %+v, %v", listed, err)
+	}
+	id := listed.Issues[0].ID
+
+	work, err := svc.lookupBead(ctx, repo, "", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.claimBead(ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := svc.Create(ctx, target, service.BeadsCreateSpec{Title: "found on the way"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DepAdd(ctx, target, id, blocker.Issue.ID, "blocks"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.lookupBead(ctx, repo, "", id); !errors.Is(err, service.ErrConflict) ||
+		!strings.Contains(err.Error(), "blocked by "+blocker.Issue.ID) {
+		t.Errorf("lookup of a blocked bead = %v", err)
+	}
+	err = svc.CloseAsDaemon(ctx, work.ws.BeadsDir, id, "done")
+	why, refused := beads.CloseRefusal(err)
+	if !refused || !strings.Contains(why, blocker.Issue.ID) {
+		t.Fatalf("close of a blocked bead = %v (refusal %v %q)", err, refused, why)
+	}
+	// The comment the lifecycle posts instead goes through.
+	if err := svc.CommentAsDaemon(ctx, work.ws.BeadsDir, id, "left open: "+why); err != nil {
+		t.Errorf("comment: %v", err)
 	}
 }

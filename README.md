@@ -121,8 +121,8 @@ A built-in Jira client (`g,j` in the TUI) connects to Jira Cloud or Server/Data 
 
 - **Per project** — a project's beads are the `.beads` of its root directory if there is one, else the `.beads` of each of its repos (each issue then names its repo). A worktree always means its main repository. Each project is `ready`, `not_initialized` or `not_installed`, as shown by `singl beads status`, `singl project status|info` and `singl prime`
 - **CLI** — `singl beads list|ready|show|create|update|close|comment|dep|status|install|init`, addressed with `--project <handle>` or `--repo <path>`
-- **Issue-driven work** — `singl flow start --bead <id>` and `singl queue add --bead <id>` build the task from the issue and set it in progress. The daemon closes it with the commit hash once the work is accepted and committed, or comments on it if the work ends any other way
-- **Agents** — agents spawned for flows and queued tasks in a ready repository are told about beads and get `BEADS_DIR` set
+- **Issue-driven work** — `singl flow start --bead <id>` and `singl queue add --bead <id>` build the task from the issue and set it in progress. The daemon closes it with the commit hash once the work is accepted and committed, or comments on it and leaves it open if the work ends any other way, made no new commit, or bd refuses the close. A blocked bead is refused at start
+- **Agents** — agents spawned for flows and queued tasks in a ready repository are told about beads and get `BEADS_DIR` set when one workspace is the right one (the bead's, the only one, or that of the repository they work in)
 - **TUI view** — the selected project's issues, with ready ones marked, a detail pane and an open/ready/all filter (`g,i`; also `F8` in repo mode or `F9` in project mode when ready). `v` opens the [beads viewer](https://github.com/Dicklesworthstone/beads_viewer) (`bv`)
 - **Nothing is installed unasked** — `singl beads install [--viewer]` and `singl beads init` print a plan, and `--run` executes it. The TUI asks for confirmation and shows the exact command
 

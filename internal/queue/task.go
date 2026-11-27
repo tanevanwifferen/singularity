@@ -24,7 +24,10 @@
 // without spawning subprocesses. engine_runner.go holds the real adapter.
 package queue
 
-import "time"
+import (
+	"maps"
+	"time"
+)
 
 // State is a task's position in its lifecycle.
 //
@@ -175,6 +178,10 @@ type Task struct {
 	BeadID     string `json:"bead_id,omitempty"`
 	BeadsDir   string `json:"beads_dir,omitempty"`
 	BeadSynced string `json:"bead_synced,omitempty"`
+	// BeadHeads is the HEAD of each repository in WorkDir before the first
+	// agent of a --bead task ran, so the lifecycle can tell whether the
+	// work added a commit. Retries keep it.
+	BeadHeads map[string]string `json:"bead_heads,omitempty"`
 
 	State State  `json:"state"`
 	Error string `json:"error,omitempty"`
@@ -199,6 +206,7 @@ type Task struct {
 // copies so they cannot mutate scheduler state through a shared pointer.
 func (t *Task) Clone() Task {
 	out := *t
+	out.BeadHeads = maps.Clone(t.BeadHeads)
 	out.DependsOn = append([]string(nil), t.DependsOn...)
 	out.Opts.ContextFiles = append([]string(nil), t.Opts.ContextFiles...)
 	out.Opts.AllowedTools = append([]string(nil), t.Opts.AllowedTools...)

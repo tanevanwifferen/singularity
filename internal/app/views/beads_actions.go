@@ -58,6 +58,30 @@ func (p *pausedCommand) Run() error {
 	return err
 }
 
+// BeadsReply is the answer to something a BeadsView started. The router only
+// hands messages to the view on screen, so the app passes these to the Beads
+// view itself: an answer can take long (bd init), and a view that missed it
+// would show the work as running for good.
+type BeadsReply interface {
+	tea.Msg
+	// NeedsScreen says that applying the reply takes over the terminal, so
+	// it is dropped when the user is no longer looking at the view.
+	NeedsScreen() bool
+	beadsReply()
+}
+
+func (beadsInitPlanMsg) NeedsScreen() bool    { return false }
+func (beadsInitDoneMsg) NeedsScreen() bool    { return false }
+func (beadsInstallDoneMsg) NeedsScreen() bool { return false }
+func (beadsExportedMsg) NeedsScreen() bool    { return true } // starts bv
+func (beadsViewerDoneMsg) NeedsScreen() bool  { return false }
+
+func (beadsInitPlanMsg) beadsReply()    {}
+func (beadsInitDoneMsg) beadsReply()    {}
+func (beadsInstallDoneMsg) beadsReply() {}
+func (beadsExportedMsg) beadsReply()    {}
+func (beadsViewerDoneMsg) beadsReply()  {}
+
 type beadsInitPlanMsg struct {
 	view   uint64
 	target service.BeadsTarget

@@ -127,6 +127,50 @@ func TestFlowStartFromBeadRefusals(t *testing.T) {
 	}
 }
 
+// bd refuses to close a blocked issue, so work on one is refused before
+// anything is claimed: the bead could never be closed afterwards.
+func TestBlockedBeadIsRefused(t *testing.T) {
+	s := newStartEnv(t)
+	ctx := context.Background()
+	s.fake.Set("show", beadstest.Fixture("show.json")) // t-2f0, blocked by the open t-47v
+
+	_, flowErr := s.flows.Start(ctx, service.FlowStartRequest{BeadID: "t-2f0", WorkDir: s.api})
+	_, queueErr := s.queue.Add(ctx, []service.TaskSpec{{BeadID: "t-2f0", WorkDir: s.api}})
+	for name, err := range map[string]error{"flow": flowErr, "queue": queueErr} {
+		if !errors.Is(err, service.ErrConflict) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+		for _, want := range []string{"t-2f0 is blocked by t-47v", "singl beads dep remove --project proj-x --id t-2f0 --on t-47v"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error lacks %q: %v", name, want, err)
+			}
+		}
+	}
+	if got := s.writes(); len(got) != 0 {
+		t.Errorf("a refused start wrote %q", got)
+	}
+
+	// A finished blocker blocks nothing.
+	s.fake.Set("show", strings.Replace(beadstest.Fixture("show.json"),
+		"\"status\": \"open\",\n        \"priority\": 1", "\"status\": \"closed\",\n        \"priority\": 1", 1))
+	if _, err := s.flows.Start(ctx, service.FlowStartRequest{BeadID: "t-2f0", WorkDir: s.api}); err != nil {
+		t.Errorf("closed blocker: %v", err)
+	}
+}
+
+// A flow from a bead records where its repositories stood before any agent
+// ran, which is what "a new commit" is measured against.
+func TestFlowStartFromBeadRecordsHeads(t *testing.T) {
+	s := newStartEnv(t)
+	f, err := s.flows.Start(context.Background(), service.FlowStartRequest{BeadID: "t-47v", WorkDir: s.api})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.BeadHeads) != 1 || len(f.BeadHeads["."]) != 40 {
+		t.Errorf("bead heads = %v", f.BeadHeads)
+	}
+}
+
 func TestQueueAddFromBead(t *testing.T) {
 	s := newStartEnv(t)
 	tasks, err := s.queue.Add(context.Background(), []service.TaskSpec{{BeadID: "t-47v", WorkDir: s.api, Prompt: "also test it"}})

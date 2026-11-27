@@ -274,6 +274,8 @@ func runQueueAdd(ctx context.Context, args []string) int {
 		if code := bead.checkOwner(tctx, beadResolverFor(c), *workdir); code != 0 {
 			return code
 		}
+	} else if code := checkBatchOwners(tctx, beadResolverFor(c), specs); code != 0 {
+		return code
 	}
 	tasks, err := c.QueueAdd(tctx, specs)
 	if err != nil {

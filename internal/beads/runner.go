@@ -226,6 +226,23 @@ func classify(args []string, exitCode int, stdout []byte, stderr string, runErr 
 	return &BdError{Args: args, ExitCode: exitCode, Stderr: stderr, Message: message}
 }
 
+// CloseRefusal reports whether err is bd refusing to close an issue because
+// of one of its guards (an open blocker, open children, another actor's
+// hold), and returns bd's own sentence. Such a refusal stands until somebody
+// changes the issue, unlike a failure worth simply trying again.
+func CloseRefusal(err error) (string, bool) {
+	var bdErr *BdError
+	if !errors.As(err, &bdErr) {
+		return "", false
+	}
+	for _, line := range strings.Split(bdErr.Stderr+"\n"+bdErr.Message, "\n") {
+		if strings.Contains(line, "cannot close ") && strings.Contains(line, "--force") {
+			return strings.TrimSpace(line), true
+		}
+	}
+	return "", false
+}
+
 // maxErrorOutput bounds how much of bd's stderr is carried in an error.
 const maxErrorOutput = 4 << 10
 

@@ -152,3 +152,28 @@ func TestProjectStatusAndInfoShowBeads(t *testing.T) {
 		mustContain(t, verb+" json", out, `"beads": {`, `"state": "ready"`, `"in_progress": 1`)
 	}
 }
+
+// A batch task whose `project` disagrees with its workdir is the same usage
+// error as the flag, and nothing of the batch is queued.
+func TestQueueAddBatchFileWrongProjectExits2(t *testing.T) {
+	h, _ := beadWorkHarness(t)
+	doc, err := json.Marshal(map[string]any{"tasks": []map[string]any{
+		{"prompt": "unrelated", "workdir": h.api},
+		{"bead_id": "t-47v", "project": "y", "workdir": h.api},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	if err := os.WriteFile(path, doc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := h.run(cmdQueue, "add", "--file", path)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2: %s", code, errOut)
+	}
+	mustContain(t, "stderr", errOut, "task 2: project y", "does not own workdir", "proj-x")
+	if tasks, _ := h.queue.List("", nil); len(tasks) != 0 || len(h.fake.CallsTo("update")) != 0 {
+		t.Errorf("a refused batch queued %d task(s)", len(tasks))
+	}
+}

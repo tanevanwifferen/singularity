@@ -440,3 +440,18 @@ func TestBeadsViewStaleReply(t *testing.T) {
 		t.Error("its own reply was not applied")
 	}
 }
+
+// The app delivers action replies to the view even when another one is on
+// screen. Only the reply that starts bv may take the terminal over, so it is
+// the only one dropped then.
+func TestBeadsRepliesThatNeedTheScreen(t *testing.T) {
+	for _, reply := range []BeadsReply{
+		beadsLoadedMsg{}, beadsDetailMsg{}, beadsInitPlanMsg{}, beadsInitDoneMsg{},
+		beadsInstallDoneMsg{}, beadsExportedMsg{}, beadsViewerDoneMsg{},
+	} {
+		_, starts := reply.(beadsExportedMsg)
+		if reply.NeedsScreen() != starts {
+			t.Errorf("%T.NeedsScreen() = %v", reply, reply.NeedsScreen())
+		}
+	}
+}

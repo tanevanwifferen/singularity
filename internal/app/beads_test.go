@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -185,5 +187,138 @@ func TestRouterPromoteToTab(t *testing.T) {
 	router.Update(tea.KeyMsg{Type: tea.KeyF9})
 	if router.ActiveName() != "two" {
 		t.Errorf("f9 opened %q", router.ActiveName())
+	}
+}
+
+func press(t *testing.T, m *Model, key string) tea.Cmd {
+	t.Helper()
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+	*m = next.(Model)
+	return cmd
+}
+
+// initInFlight confirms "Initialise beads" for project b and returns the
+// command that runs it, not yet executed.
+func initInFlight(t *testing.T, m *Model) tea.Cmd {
+	t.Helper()
+	deliver(t, m, messages(m.switchToProject(1))...)
+	if err := m.router.SwitchTo("Beads"); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, messages(m.router.ActiveView().Init())...)
+	deliver(t, m, messages(press(t, m, "i"))...)
+	run := press(t, m, "y")
+	if run == nil || !strings.Contains(m.router.View(), "Running bd init") {
+		t.Fatalf("bd init is not running:\n%s", m.router.View())
+	}
+	return run
+}
+
+// bd init takes a while and its dialog is already closed, so its answer can
+// arrive with another view on screen or under the quit dialog. It must
+// still reach the Beads view.
+func TestBeadsActionReplyArrivesWhileElsewhere(t *testing.T) {
+	cases := map[string]struct{ leave, back func(t *testing.T, m *Model) }{
+		"another view": {
+			leave: func(t *testing.T, m *Model) {
+				if err := m.router.SwitchTo(m.router.TopLevelViewNames()[0]); err != nil {
+					t.Fatal(err)
+				}
+			},
+			back: func(t *testing.T, m *Model) {
+				if err := m.router.SwitchTo("Beads"); err != nil {
+					t.Fatal(err)
+				}
+				deliver(t, m, messages(m.router.ActiveView().Init())...)
+			},
+		},
+		"quit dialog": {
+			leave: func(t *testing.T, m *Model) {
+				next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+				*m = next.(Model)
+				if !m.showQuitConfirm {
+					t.Fatal("no quit dialog")
+				}
+			},
+			back: func(_ *testing.T, m *Model) { m.showQuitConfirm = false },
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := twoProjectModel(t, service.BeadsNotInitialized)
+			stub := m.services.Beads.(*fake.BeadsStub)
+			plans := 0
+			stub.InitFn = func(_ context.Context, _ service.BeadsTarget, _ string, run bool) (*service.BeadsInitResult, error) {
+				res := &service.BeadsInitResult{State: service.BeadsNotInitialized}
+				res.Plan.Dir, res.Plan.Display = "/src/b", "bd init --non-interactive"
+				if run {
+					return nil, errors.New("disk is full")
+				}
+				plans++
+				return res, nil
+			}
+			run := initInFlight(t, m)
+			c.leave(t, m)
+			deliver(t, m, messages(run)...)
+			c.back(t, m)
+
+			out := m.router.View()
+			if strings.Contains(out, "Running bd init") {
+				t.Fatalf("the view is stuck:\n%s", out)
+			}
+			if !strings.Contains(out, "disk is full") {
+				t.Errorf("the init error was lost:\n%s", out)
+			}
+			before := plans
+			deliver(t, m, messages(press(t, m, "i"))...)
+			if plans != before+1 {
+				t.Error("the install/initialise key is dead")
+			}
+		})
+	}
+}
+
+// A project found from a path has no daemon handle, so the Beads view is
+// about the selected repository and follows '[' and ']'.
+func TestBeadsFollowsRepoSwitchWithoutHandle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	stub := fake.NewBeadsStub()
+	stub.ResolveFn = func(_ context.Context, target service.BeadsTarget) (*service.BeadsResolution, error) {
+		return &service.BeadsResolution{State: service.BeadsReady,
+			Workspaces: []service.BeadsWorkspace{{Prefix: "p", BeadsDir: target.Repo + "/.beads"}}}, nil
+	}
+	list := func(_ context.Context, target service.BeadsTarget, _ service.BeadsListFilter) (*service.BeadsResult, error) {
+		name := filepath.Base(target.Repo)
+		return &service.BeadsResult{Issues: []service.BeadsIssue{{ID: name + "-1", Title: "issue of " + name}}}, nil
+	}
+	stub.ListFn, stub.ReadyFn = list, list
+	svcs := fake.New()
+	svcs.Beads = stub
+	p := &service.Project{Name: "found"}
+	p.Repos = append(p.Repos, &service.Repo{Name: "one", Path: "/src/one"}, &service.Repo{Name: "two", Path: "/src/two"})
+	m := New(svcs)
+	m.SetProject(p)
+	if err := m.router.SwitchTo("Beads"); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, messages(m.router.ActiveView().Init())...)
+	if out := m.router.View(); !strings.Contains(out, "issue of one") {
+		t.Fatalf("first repo:\n%s", out)
+	}
+	late := messages(m.router.ActiveView().Init())
+
+	cmd := press(t, m, "]")
+	if target := m.getBeadsView().Target(); target != (service.BeadsTarget{Repo: "/src/two"}) {
+		t.Fatalf("target after ']' = %+v", target)
+	}
+	if out := m.router.View(); strings.Contains(out, "issue of one") {
+		t.Fatalf("right after the switch:\n%s", out)
+	}
+	deliver(t, m, late...)
+	deliver(t, m, messages(cmd)...)
+	out := m.router.View()
+	if !strings.Contains(out, "issue of two") || strings.Contains(out, "issue of one") {
+		t.Errorf("second repo:\n%s", out)
 	}
 }

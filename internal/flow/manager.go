@@ -116,6 +116,8 @@ type StartRequest struct {
 	Project string `json:"project,omitempty"`
 	// BeadsDir is set by the service and never read off the wire.
 	BeadsDir string `json:"-"`
+	// BeadHeads, like BeadsDir, is set by the service. See Flow.BeadHeads.
+	BeadHeads map[string]string `json:"-"`
 	// Goal is the implementer's task and is repeated verbatim to every
 	// later fixer and to the reviewer. Required.
 	Goal string `json:"goal"`
@@ -257,6 +259,7 @@ func (m *Manager) Start(req StartRequest) (Flow, error) {
 		IssueKey:       strings.TrimSpace(req.IssueKey),
 		BeadID:         strings.TrimSpace(req.BeadID),
 		BeadsDir:       req.BeadsDir,
+		BeadHeads:      req.BeadHeads,
 		Goal:           goal,
 		ReviewGoal:     strings.TrimSpace(req.ReviewGoal),
 		WorkDir:        workDir,

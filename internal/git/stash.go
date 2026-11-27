@@ -2,6 +2,7 @@ package git
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -259,7 +260,14 @@ func RemoveWorktree(repoPath, worktreePath string, force bool) error {
 // belongs to, as git resolves it from the worktree's own .git link. Fails
 // when the link is broken (the main repo moved or was deleted).
 func MainRepoOf(worktreePath string) (string, error) {
-	cmd := exec.Command("git", "-C", worktreePath, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	return MainRepoOfContext(context.Background(), worktreePath)
+}
+
+// MainRepoOfContext is MainRepoOf for a caller that bounds how long git may
+// take.
+func MainRepoOfContext(ctx context.Context, worktreePath string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", worktreePath, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve main repo of worktree: %w", err)

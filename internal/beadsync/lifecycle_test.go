@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/beads"
-	"gitlab.com/tanevanwifferen1/singularity/internal/beads/beadstest"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 )
@@ -60,6 +57,7 @@ type fakeBeads struct {
 	writes  []string
 	showErr error
 	failing error
+	refusal error
 }
 
 func (b *fakeBeads) ShowIn(context.Context, string, string) (*beads.Issue, error) {
@@ -69,6 +67,9 @@ func (b *fakeBeads) ShowIn(context.Context, string, string) (*beads.Issue, error
 func (b *fakeBeads) CloseAsDaemon(_ context.Context, dir, id, reason string) error {
 	if b.failing != nil {
 		return b.failing
+	}
+	if b.refusal != nil {
+		return b.refusal
 	}
 	b.writes, b.status = append(b.writes, fmt.Sprintf("close %s %s: %s", dir, id, reason)), "closed"
 	return nil
@@ -89,6 +90,8 @@ type world struct {
 	beads *fakeBeads
 	life  *Lifecycle
 	clock time.Time
+	// commitErr is what reading the commit of the work fails with.
+	commitErr error
 }
 
 func newWorld(t *testing.T) *world {
@@ -101,7 +104,9 @@ func newWorld(t *testing.T) *world {
 	}
 	w.life = New(w.flows, w.tasks, w.beads)
 	w.life.now = func() time.Time { return w.clock }
-	w.life.commits = func(context.Context, string, time.Time) (string, error) { return "commit abc123", nil }
+	w.life.commits = func(context.Context, string, WorkSpan) (string, error) {
+		return "commit abc123", w.commitErr
+	}
 	return w
 }
 
@@ -272,43 +277,78 @@ func TestStartNotifyStop(t *testing.T) {
 	New(nil, nil, w.beads).Stop() // never started
 }
 
-func headHash(t *testing.T, dir string) string {
-	t.Helper()
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
-	if err != nil {
-		t.Fatal(err)
+// Work that ends well but added no commit must not close its bead with the
+// hash of some earlier one.
+func TestNoNewCommitLeavesTheBeadOpen(t *testing.T) {
+	w := newWorld(t)
+	w.commitErr = fmt.Errorf("%w in /x/wt since the work started", ErrNoNewCommit)
+	task := &queue.Task{ID: "t9", BeadID: "t-1", BeadsDir: "/x/.beads", State: queue.StateDone, EndedAt: w.ends(1)}
+	w.tasks.tasks["t9"] = task
+	got := w.sweep()
+	w.expect(got, "comment /x/.beads t-1", "queue task t9 done, but there is no new commit in /x/wt",
+		"left in_progress", "singl beads close --repo /x --id t-1 --force")
+	if strings.Contains(got[0], "abc123") {
+		t.Errorf("the comment names a commit that is not the work's: %q", got[0])
 	}
-	return strings.TrimSpace(string(out))
+	w.expect(w.sweep()) // said once
+	New(w.flows, w.tasks, w.beads).Sweep(context.Background())
+	if len(w.beads.writes) != 1 || w.beads.status == "closed" {
+		t.Fatalf("after a restart: %q, status %s", w.beads.writes, w.beads.status)
+	}
+
+	// A retry that commits closes the bead.
+	w.commitErr, task.EndedAt = nil, w.ends(2)
+	w.expect(w.sweep(), "close", "commit abc123")
 }
 
-func TestWorkDirCommits(t *testing.T) {
-	ctx := context.Background()
-	repo := filepath.Join(t.TempDir(), "repo")
-	beadstest.GitRepo(t, repo)
-	got, err := WorkDirCommits(ctx, repo, time.Now())
-	if err != nil || got != "commit "+headHash(t, repo) {
-		t.Errorf("single repo: %q, %v", got, err)
-	}
+func TestFlowWithoutNewCommit(t *testing.T) {
+	w := newWorld(t)
+	w.commitErr = ErrNoNewCommit
+	f := w.addFlow(flow.StateAccepted)
+	f.CommitTaskID = "t5"
+	commit := &queue.Task{ID: "t5", State: queue.StateDone, EndedAt: w.ends(200)}
+	w.tasks.tasks["t5"] = commit
+	w.expect(w.sweep(), "comment", "flow f1 accepted in round 2, but there is no new commit")
+	w.expect(w.sweep())
 
-	// A workflow directory: only the repos committed to since the work
-	// started are named.
-	wf := t.TempDir()
-	api, web := filepath.Join(wf, "api"), filepath.Join(wf, "group", "web")
-	beadstest.GitRepo(t, api)
-	beadstest.GitRepo(t, web)
-	since := time.Now().Add(time.Hour)
-	got, err = WorkDirCommits(ctx, wf, since)
-	if err != nil || !strings.Contains(got, headHash(t, api)) || !strings.Contains(got, headHash(t, web)) {
-		t.Errorf("nothing new names all: %q, %v", got, err)
-	}
-	t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("@%d +0000", since.Add(time.Hour).Unix()))
-	beadstest.Git(t, web, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "work")
-	got, err = WorkDirCommits(ctx, wf, since)
-	if err != nil || got != fmt.Sprintf("commit %s (%s)", headHash(t, web), filepath.Join("group", "web")) {
-		t.Errorf("one new commit: %q, %v", got, err)
-	}
+	// Removing the flow's queue afterwards adds no second explanation.
+	delete(w.tasks.tasks, "t5")
+	w.expect(w.sweep())
 
-	if _, err := WorkDirCommits(ctx, filepath.Join(wf, "missing"), since); err == nil {
-		t.Error("a missing directory must be an error")
+	// A retried commit step that does commit closes the bead.
+	commit.EndedAt, w.commitErr = w.ends(300), nil
+	w.tasks.tasks["t5"] = commit
+	w.expect(w.sweep(), "close", "commit abc123")
+}
+
+func TestUnreadableCommitIsRetried(t *testing.T) {
+	w := newWorld(t)
+	w.commitErr = errors.New("git timed out")
+	task := &queue.Task{ID: "t9", BeadID: "t-1", BeadsDir: "/x/.beads", State: queue.StateDone, EndedAt: w.ends(1)}
+	w.tasks.tasks["t9"] = task
+	w.expect(w.sweep())
+	if task.BeadSynced != "" {
+		t.Fatalf("marked without having written: %q", task.BeadSynced)
+	}
+	w.commitErr, w.clock = nil, w.clock.Add(sweepInterval+time.Second)
+	w.expect(w.sweep(), "close", "commit abc123")
+}
+
+// A close bd refuses (an agent added a blocker or a child while it worked)
+// is explained on the bead once instead of being retried silently.
+func TestRefusedCloseIsExplainedOnce(t *testing.T) {
+	w := newWorld(t)
+	w.beads.refusal = &beads.BdError{Args: []string{"close"}, ExitCode: 1,
+		Stderr: "cannot close blocked issue: t-1 is blocked by [t-2] (use --force to override)"}
+	task := &queue.Task{ID: "t9", BeadID: "t-1", BeadsDir: "/x/.beads", State: queue.StateDone, EndedAt: w.ends(1)}
+	w.tasks.tasks["t9"] = task
+	w.expect(w.sweep(), "comment /x/.beads t-1", "bd refused to close the bead", "blocked by [t-2]",
+		"commit abc123", "left in_progress")
+	for range 3 {
+		w.clock = w.clock.Add(maxBackoff)
+		w.expect(w.sweep())
+	}
+	if !strings.Contains(task.BeadSynced, heldMark) {
+		t.Errorf("mark = %q", task.BeadSynced)
 	}
 }

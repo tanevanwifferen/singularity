@@ -150,13 +150,15 @@ func fmtInstallPlan(plan beads.InstallPlan, current beads.Tool, viewer bool) str
 // installTarget is what `beads install` was explicitly pointed at, if
 // anything. Installing is a matter of this host, so it needs no target and
 // has no cwd fallback; a named one is resolved so the answer can say what it
-// means for that project.
+// means for that project. Without one, the fields every beads answer carries
+// are there and empty.
 type installTarget struct {
 	choice beadsChoice
 	named  bool
 }
 
 func (t installTarget) fields(res *api.BeadsResolution, out map[string]any) {
+	out["project"], out["beads_dir"], out["resolved_from"] = "", "", ""
 	if res == nil {
 		return
 	}
@@ -176,7 +178,7 @@ func (t installTarget) resolve(ctx context.Context, c *client.Client) (*api.Bead
 
 func installHeader(res *api.BeadsResolution) string {
 	if res == nil {
-		return ""
+		return "Beads — this host (install is not about a project)  \n\n"
 	}
 	primary := res.Primary()
 	return beadsHeader(res.Project, res.Repo, primary.BeadsDir, primary.Prefix, res.Workspaces)

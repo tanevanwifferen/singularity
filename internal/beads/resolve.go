@@ -13,11 +13,13 @@ package beads
 //     worktree HAS a .beads directory, one with no database in it.
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/git"
 )
@@ -44,9 +46,15 @@ type ProjectRef struct {
 // root of the main checkout. It fails for a directory outside git.
 type MainRepoFunc func(dir string) (string, error)
 
+// gitTimeout bounds the git calls of MainRepoOf, which runs inside daemon
+// requests and agent dispatch.
+const gitTimeout = 10 * time.Second
+
 // MainRepoOf is the production MainRepoFunc.
 func MainRepoOf(dir string) (string, error) {
-	common, err := git.MainRepoOf(dir)
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	common, err := git.MainRepoOfContext(ctx, dir)
 	if err != nil {
 		return "", err
 	}
@@ -57,7 +65,9 @@ func MainRepoOf(dir string) (string, error) {
 	if _, err := os.Stat(filepath.Join(common, ".git")); err == nil {
 		return common, nil
 	}
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}

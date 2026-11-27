@@ -11,6 +11,7 @@ import (
 	"context"
 	"strings"
 
+	"gitlab.com/tanevanwifferen1/singularity/internal/beadsync"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
@@ -32,6 +33,7 @@ func (s *localFlowService) startFromBead(ctx context.Context, req service.FlowSt
 		req.Title = title
 	}
 	req.BeadsDir = work.ws.BeadsDir
+	req.BeadHeads = beadsync.SnapshotHeads(ctx, req.WorkDir)
 	// Checked before the claim: a request that cannot start must leave the
 	// bead alone.
 	if err := flow.ValidateStart(req); err != nil {

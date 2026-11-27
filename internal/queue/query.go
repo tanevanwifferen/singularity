@@ -2,6 +2,7 @@ package queue
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 )
 
@@ -18,6 +19,27 @@ func (m *Manager) MarkBeadSynced(taskID, sig string) error {
 		return ErrNotFound
 	}
 	t.BeadSynced = sig
+	if q := m.queues[t.QueueID]; q != nil {
+		q.dirty = true
+	}
+	m.flushLocked()
+	return nil
+}
+
+// SetBeadHeads records where the repositories of a task's work directory
+// stood before its first agent ran. It keeps what is already recorded: a
+// retry's commits are measured from before the first attempt.
+func (m *Manager) SetBeadHeads(taskID string, heads map[string]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[taskID]
+	if !ok {
+		return ErrNotFound
+	}
+	if t.BeadHeads != nil || len(heads) == 0 {
+		return nil
+	}
+	t.BeadHeads = maps.Clone(heads)
 	if q := m.queues[t.QueueID]; q != nil {
 		q.dirty = true
 	}

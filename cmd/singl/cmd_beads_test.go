@@ -374,6 +374,17 @@ func TestBeadsInstallPlanOnly(t *testing.T) {
 	if code, out, _ := h.beads("install", "--project", "x"); code != 0 || !strings.HasPrefix(out, "Beads — project `proj-x`") {
 		t.Errorf("header: %d %q", code, out)
 	}
+	// Without one the fields are still there, and empty: installing is
+	// about the host.
+	m = h.jsonOf("install")
+	for _, field := range []string{"project", "beads_dir", "resolved_from"} {
+		if v, ok := m[field]; !ok || v != "" {
+			t.Errorf("install without a target: %s = %v (present %v)", field, v, ok)
+		}
+	}
+	if code, out, _ := h.beads("install"); code != 0 || !strings.HasPrefix(out, "Beads — this host") {
+		t.Errorf("header without a target: %d %q", code, out)
+	}
 	machine(t)
 	code, _, errOut := h.beads("install")
 	if code != 1 {

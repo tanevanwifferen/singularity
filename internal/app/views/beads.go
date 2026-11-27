@@ -6,6 +6,7 @@ package views
 
 import (
 	"fmt"
+	"path/filepath"
 	"sync/atomic"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/app/components"
@@ -77,6 +78,13 @@ type beadsDetailMsg struct {
 	err   error
 }
 
+// A load or a detail that arrives while another view is on screen is applied
+// too.
+func (beadsLoadedMsg) NeedsScreen() bool { return false }
+func (beadsDetailMsg) NeedsScreen() bool { return false }
+func (beadsLoadedMsg) beadsReply()       {}
+func (beadsDetailMsg) beadsReply()       {}
+
 // beadsPicker asks which repo an action is about.
 type beadsPicker struct {
 	title   string
@@ -137,6 +145,20 @@ func NewBeadsView(target service.BeadsTarget, name string, repos []BeadsRepo) *B
 		repos:    repos,
 		loading:  true,
 	}
+}
+
+// SetRepoPath follows the app's repository switch. A view of a daemon
+// project keeps showing that project. One that is about a repository (a
+// project without a daemon handle) starts over on the new one, so nothing of
+// the old repository stays and its late replies match nothing.
+func (v *BeadsView) SetRepoPath(path string) {
+	v.viewBase.SetRepoPath(path)
+	if v.target.Project != "" || v.target.Repo == path {
+		return
+	}
+	base := v.viewBase
+	*v = *NewBeadsView(service.BeadsTarget{Repo: path}, filepath.Base(path), v.repos)
+	v.viewBase = base
 }
 
 // ID identifies this view in a BeadsReadyMsg.

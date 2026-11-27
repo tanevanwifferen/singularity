@@ -191,9 +191,7 @@ func (b beadSource) checkOwner(ctx context.Context, resolve beadsPathResolver, w
 		return die(err)
 	}
 	if *b.project != "" && !ownsPath(res, *b.project) {
-		fmt.Fprintf(os.Stderr, "error: --project %s does not own --workdir %s, which belongs to %s\n",
-			*b.project, workdir, describeOwner(res))
-		return 2
+		return notOwner("--project "+*b.project, "--workdir "+workdir, res)
 	}
 	if repo == "" {
 		return 0
@@ -206,6 +204,30 @@ func (b beadSource) checkOwner(ctx context.Context, resolve beadsPathResolver, w
 		fmt.Fprintf(os.Stderr, "error: --repo %s (%s) and --workdir %s (%s) belong to different projects\n",
 			repo, projectOrRepo(other), workdir, projectOrRepo(res))
 		return 2
+	}
+	return 0
+}
+
+// notOwner reports a project that does not own a work dir, a usage error.
+func notOwner(project, workdir string, res *api.BeadsResolution) int {
+	fmt.Fprintf(os.Stderr, "error: %s does not own %s, which belongs to %s\n", project, workdir, describeOwner(res))
+	return 2
+}
+
+// checkBatchOwners is checkOwner for `queue add --file`, where each task
+// with a bead_id names its own project and workdir.
+func checkBatchOwners(ctx context.Context, resolve beadsPathResolver, specs []api.TaskSpec) int {
+	for i, spec := range specs {
+		if spec.BeadID == "" || spec.Project == "" {
+			continue
+		}
+		res, err := resolve(ctx, absPath(spec.WorkDir))
+		if err != nil {
+			return die(err)
+		}
+		if !ownsPath(res, spec.Project) {
+			return notOwner(fmt.Sprintf("task %d: project %s", i+1, spec.Project), "workdir "+spec.WorkDir, res)
+		}
 	}
 	return 0
 }

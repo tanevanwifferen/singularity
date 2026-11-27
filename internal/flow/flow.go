@@ -21,6 +21,7 @@
 package flow
 
 import (
+	"maps"
 	"time"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
@@ -248,6 +249,10 @@ type Flow struct {
 	// BeadSynced marks the last outcome the lifecycle reported on the
 	// bead, so each is reported once, across daemon restarts too.
 	BeadSynced string `json:"bead_synced,omitempty"`
+	// BeadHeads is the HEAD of each repository in WorkDir when a --bead
+	// flow started, so the lifecycle can tell whether the work added a
+	// commit.
+	BeadHeads map[string]string `json:"bead_heads,omitempty"`
 	// Goal is the implementer's task, repeated verbatim to every later fixer.
 	Goal string `json:"goal"`
 	// ReviewGoal is extra instruction for the reviewer, if any.
@@ -299,6 +304,7 @@ type Flow struct {
 // queue.Task.Clone establishes.
 func (f *Flow) Clone() Flow {
 	out := *f
+	out.BeadHeads = maps.Clone(f.BeadHeads)
 	out.Opts.ContextFiles = append([]string(nil), f.Opts.ContextFiles...)
 	out.Opts.AllowedTools = append([]string(nil), f.Opts.AllowedTools...)
 	out.ReviewOpts.ContextFiles = append([]string(nil), f.ReviewOpts.ContextFiles...)

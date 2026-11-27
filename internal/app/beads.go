@@ -54,6 +54,34 @@ func (m *Model) beadsProbeCmd() tea.Cmd {
 	return nil
 }
 
+// handleBeadsMsg routes the messages of the Beads view. handled is false for
+// every other message.
+func (m Model) handleBeadsMsg(msg tea.Msg) (next tea.Model, cmd tea.Cmd, handled bool) {
+	switch msg := msg.(type) {
+	case views.BeadsReply:
+		next, cmd = m.handleBeadsReply(msg)
+	case views.BeadsReadyMsg:
+		next, cmd = m.handleBeadsReadyMsg(msg)
+	default:
+		return m, nil, false
+	}
+	return next, cmd, true
+}
+
+// handleBeadsReply hands the answer to something the Beads view started back
+// to it. The view itself discards what belongs to an earlier project.
+func (m Model) handleBeadsReply(reply views.BeadsReply) (tea.Model, tea.Cmd) {
+	bv := m.getBeadsView()
+	if bv == nil {
+		return m, nil
+	}
+	if reply.NeedsScreen() && (m.showQuitConfirm || m.router.ActiveName() != beadsViewName) {
+		return m, nil
+	}
+	_, cmd := bv.Update(reply)
+	return m, cmd
+}
+
 // handleBeadsReadyMsg makes the Beads view a first-class view. A message
 // from the view of a previously selected project changes nothing.
 func (m Model) handleBeadsReadyMsg(msg views.BeadsReadyMsg) (tea.Model, tea.Cmd) {

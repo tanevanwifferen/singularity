@@ -4,6 +4,9 @@
 //
 //   - a flow accepted, once its commit step is done: the bead is closed with
 //     the commit hash in the reason;
+//   - work that should close its bead but made no new commit, or whose close
+//     bd refuses (an open blocker, open children): the bead stays open and
+//     gets one comment saying why;
 //   - a flow rejected, errored or cancelled (or accepted with a commit step
 //     that did not succeed): the bead stays in_progress and gets a comment
 //     naming the flow and how it ended;
@@ -24,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +65,9 @@ const (
 	// closedMark ends the signature of a bead this lifecycle closed. Such
 	// work is finished with: removing its queue later changes nothing.
 	closedMark = ":closed"
+	// heldMark is in the signature of work whose bead should have closed
+	// and could not: a comment on the bead says why.
+	heldMark = ":held"
 )
 
 type retryState struct {
@@ -74,8 +81,8 @@ type Lifecycle struct {
 	tasks TaskSource
 	beads Beads
 
-	// commits describes the commit a work directory ended at.
-	commits func(ctx context.Context, dir string, since time.Time) (string, error)
+	// commits describes the commit of a piece of work in its directory.
+	commits func(ctx context.Context, dir string, span WorkSpan) (string, error)
 	now     func() time.Time
 
 	// retries backs off outcomes bd refused. Only the sweep touches it.
@@ -148,11 +155,16 @@ type outcome struct {
 	kind, id         string
 	beadsDir, beadID string
 	sig              string
-	// close closes the bead with text as the reason; otherwise text is a
-	// comment and the bead is left as it is.
+	// close closes the bead with text and the commit as the reason;
+	// otherwise text is a comment and the bead is left as it is.
 	close bool
-	text  func(ctx context.Context) string
-	mark  func(sig string) error
+	text  string
+	// held is recorded instead of sig when a bead that should close cannot.
+	held string
+	// commit names the commit of the work. It runs git, so it is only
+	// called when the bead is about to be closed.
+	commit func(ctx context.Context) (string, error)
+	mark   func(sig string) error
 }
 
 // Sweep reports every outcome not yet reported. It is not safe to run
@@ -195,20 +207,14 @@ func endStamp(at *time.Time) int64 {
 	return at.UnixNano()
 }
 
-func fixed(text string) func(context.Context) string {
-	return func(context.Context) string { return text }
-}
-
-// closeReason is built only when the bead is about to be closed, because it
-// runs git.
-func (l *Lifecycle) closeReason(prefix, workDir string, since time.Time) func(context.Context) string {
-	return func(ctx context.Context) string {
-		commit, err := l.commits(ctx, workDir, since)
-		if err != nil {
-			log.Printf("beads: reading the commit of %s: %v", workDir, err)
-			commit = "commit unknown (the work directory could not be read)"
-		}
-		return prefix + "; " + commit
+func (l *Lifecycle) commitOf(workDir string, since time.Time, ended *time.Time,
+	heads map[string]string) func(context.Context) (string, error) {
+	span := WorkSpan{Since: since, Heads: heads}
+	if ended != nil {
+		span.Until = *ended
+	}
+	return func(ctx context.Context) (string, error) {
+		return l.commits(ctx, workDir, span)
 	}
 }
 
@@ -229,7 +235,7 @@ func (l *Lifecycle) flowOutcome(f flow.Flow) (outcome, bool) {
 		if f.Error != "" {
 			text += "\nError: " + f.Error
 		}
-		o.text = fixed(text)
+		o.text = text
 		return o, true
 	}
 
@@ -240,8 +246,8 @@ func (l *Lifecycle) flowOutcome(f flow.Flow) (outcome, bool) {
 	}
 	stuck := func(what, sigSuffix string) (outcome, bool) {
 		o.sig = prefix + ":" + sigSuffix
-		o.text = fixed(fmt.Sprintf("singularity flow %s was accepted in round %d but %s; the bead is left in_progress.",
-			f.ID, rounds, what))
+		o.text = fmt.Sprintf("singularity flow %s was accepted in round %d but %s; the bead is left in_progress.",
+			f.ID, rounds, what)
 		return o, true
 	}
 	if f.CommitTaskID == "" || l.tasks == nil {
@@ -249,6 +255,9 @@ func (l *Lifecycle) flowOutcome(f flow.Flow) (outcome, bool) {
 	}
 	commit, err := l.tasks.Get(f.CommitTaskID)
 	if errors.Is(err, queue.ErrNotFound) {
+		if strings.HasPrefix(f.BeadSynced, prefix+heldMark) {
+			return outcome{}, false // already explained on the bead
+		}
 		return stuck(fmt.Sprintf("its commit task %s is no longer in the queue", f.CommitTaskID), "gone")
 	}
 	if err != nil || !commit.State.Terminal() {
@@ -259,7 +268,10 @@ func (l *Lifecycle) flowOutcome(f flow.Flow) (outcome, bool) {
 			commit.ID, commit.State, commit.ID), fmt.Sprintf("%s:%d", commit.State, endStamp(commit.EndedAt)))
 	}
 	o.sig, o.close = prefix+closedMark, true
-	o.text = l.closeReason(fmt.Sprintf("singularity flow %s accepted in round %d", f.ID, rounds), f.WorkDir, f.CreatedAt)
+	// A retry of the commit step ends again, at another time.
+	o.held = fmt.Sprintf("%s%s:%d", prefix, heldMark, endStamp(commit.EndedAt))
+	o.text = fmt.Sprintf("singularity flow %s accepted in round %d", f.ID, rounds)
+	o.commit = l.commitOf(f.WorkDir, f.CreatedAt, commit.EndedAt, f.BeadHeads)
 	return o, true
 }
 
@@ -273,8 +285,10 @@ func (l *Lifecycle) taskOutcome(t queue.Task) (outcome, bool) {
 		mark: func(sig string) error { return l.tasks.MarkBeadSynced(t.ID, sig) },
 	}
 	if t.State == queue.StateDone {
+		o.held = o.sig + heldMark
 		o.sig, o.close = o.sig+closedMark, true
-		o.text = l.closeReason(fmt.Sprintf("singularity queue task %s done", t.ID), t.WorkDir, t.CreatedAt)
+		o.text = fmt.Sprintf("singularity queue task %s done", t.ID)
+		o.commit = l.commitOf(t.WorkDir, t.CreatedAt, t.EndedAt, t.BeadHeads)
 		return o, true
 	}
 	text := fmt.Sprintf("singularity queue task %s ended %s; the bead is left in_progress. "+
@@ -282,24 +296,25 @@ func (l *Lifecycle) taskOutcome(t queue.Task) (outcome, bool) {
 	if t.Error != "" {
 		text += "\nError: " + t.Error
 	}
-	o.text = fixed(text)
+	o.text = text
 	return o, true
 }
 
 // report writes one outcome unless it was already written, and marks it.
 // A bd failure leaves it unmarked, to be tried again with a growing delay.
 func (l *Lifecycle) report(ctx context.Context, o outcome, synced string) {
-	if o.sig == synced {
+	if o.sig == synced || (o.held != "" && o.held == synced) {
 		return
 	}
 	key := o.kind + " " + o.id + " " + o.sig
 	if r := l.retries[key]; r != nil && l.now().Before(r.next) {
 		return
 	}
-	err := l.apply(ctx, o)
+	sig, err := l.apply(ctx, o)
 	switch {
 	case errors.Is(err, beads.ErrIssueNotFound):
 		log.Printf("beads: %s %s: bead %s no longer exists; nothing to report", o.kind, o.id, o.beadID)
+		sig = o.sig
 	case err != nil:
 		if ctx.Err() != nil {
 			return
@@ -317,23 +332,48 @@ func (l *Lifecycle) report(ctx context.Context, o outcome, synced string) {
 		return
 	}
 	delete(l.retries, key)
-	if err := o.mark(o.sig); err != nil {
+	if err := o.mark(sig); err != nil {
 		log.Printf("beads: %s %s: recording that bead %s was updated: %v", o.kind, o.id, o.beadID, err)
 	}
 }
 
-func (l *Lifecycle) apply(ctx context.Context, o outcome) error {
+// apply writes one outcome to its bead and returns the signature to record
+// for what it did.
+func (l *Lifecycle) apply(ctx context.Context, o outcome) (string, error) {
 	if !o.close {
-		return l.beads.CommentAsDaemon(ctx, o.beadsDir, o.beadID, o.text(ctx))
+		return o.sig, l.beads.CommentAsDaemon(ctx, o.beadsDir, o.beadID, o.text)
 	}
 	// Already closed: by hand, by another flow on the same bead, or by this
 	// lifecycle just before the daemon died. Nothing more to do.
 	issue, err := l.beads.ShowIn(ctx, o.beadsDir, o.beadID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if issue.Status == "closed" {
-		return nil
+		return o.sig, nil
 	}
-	return l.beads.CloseAsDaemon(ctx, o.beadsDir, o.beadID, o.text(ctx))
+	commit, err := o.commit(ctx)
+	if errors.Is(err, ErrNoNewCommit) {
+		return o.held, l.hold(ctx, o, fmt.Sprintf("%s, but there is %v", o.text, err),
+			"Commit the work, then close the bead", "<what was done, with the commit hash>")
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the commit of the work: %w", err)
+	}
+	reason := o.text + "; " + commit
+	err = l.beads.CloseAsDaemon(ctx, o.beadsDir, o.beadID, reason)
+	if why, refused := beads.CloseRefusal(err); refused {
+		return o.held, l.hold(ctx, o, fmt.Sprintf("%s, but bd refused to close the bead: %s", reason, why),
+			"singularity will not try again by itself. Once this is resolved, close the bead", reason)
+	}
+	return o.sig, err
+}
+
+// hold leaves a bead open that should have closed, and says why on it.
+// --force is part of the command because singularity holds the bead.
+func (l *Lifecycle) hold(ctx context.Context, o outcome, why, advice, reason string) error {
+	log.Printf("beads: %s %s: leaving bead %s open: %s", o.kind, o.id, o.beadID, why)
+	return l.beads.CommentAsDaemon(ctx, o.beadsDir, o.beadID, fmt.Sprintf(
+		"%s. The bead is left in_progress. %s with: singl beads close --repo %s --id %s --force --reason %q",
+		why, advice, filepath.Dir(o.beadsDir), o.beadID, reason))
 }

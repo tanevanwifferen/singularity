@@ -68,7 +68,8 @@ Verbs:
 Pass --project (or --repo) to every verb. Without either, the project of the
 cwd's git root is used, which is meant for humans: a script or agent gets a
 warning on stderr. Every answer names the project and the beads directory it
-used (--json: project, beads_dir, resolved_from).
+used (--json: project, beads_dir, resolved_from). install is about this host
+and needs no project: without --project or --repo the three are empty.
 `,
 	"agents": `Usage: singl agents <verb> [flags]
 

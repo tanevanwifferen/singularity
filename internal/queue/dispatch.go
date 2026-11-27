@@ -167,6 +167,7 @@ spawn:
 			// AgentID that eng.Shutdown is about to invalidate, and failing
 			// the task would blame it for a shutdown. Back to ready with
 			// the attempt refunded, and kill whatever did get spawned.
+			forgetUnstartedLocked(t, c.copy)
 			m.releaseClaimLocked(t)
 			changed = append(changed, t.Clone())
 			m.flushLocked()
@@ -182,6 +183,7 @@ spawn:
 			// was stale (an agent started outside the queue, or one was
 			// still being routed). That is backpressure, not a failure: the
 			// task goes back in line with its attempt refunded.
+			forgetUnstartedLocked(t, c.copy)
 			m.releaseClaimLocked(t)
 		case err != nil:
 			// The engine refused the spawn for a real reason. The attempt
@@ -266,4 +268,13 @@ func (m *Manager) releaseClaims(claims []claim) []Task {
 	}
 	m.flushLocked()
 	return changed
+}
+
+// forgetUnstartedLocked drops the BeadHeads recorded by a dispatch that is
+// being undone, since no agent of it ever worked. Heads that an earlier
+// dispatch recorded stay. Caller holds m.mu.
+func forgetUnstartedLocked(t *Task, claimed Task) {
+	if claimed.BeadHeads == nil {
+		t.BeadHeads = nil
+	}
 }
