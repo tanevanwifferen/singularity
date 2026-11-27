@@ -629,7 +629,7 @@ func (b sigtermIgnoringBackend) TerminationGrace() time.Duration { return b.grac
 // herdr-backed agents it routinely exceeds the 10s SIGKILL budget
 // `singularity daemon stop` allows the whole daemon process
 // (internal/daemon/cmd.go) — so the daemon gets SIGKILLed mid-loop and every
-// agent terminate() had not yet reached is orphaned, herdr pane and all.
+// agent terminate() had not yet reached is orphaned, hc terminal and all.
 // Terminating in parallel bounds Shutdown by the *slowest single* agent
 // instead.
 func TestShutdownTerminatesAgentsInParallel(t *testing.T) {

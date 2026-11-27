@@ -1,766 +1,417 @@
 package engine
 
+// The driver's start, its ways out, and what it cleans up. Turns are in
+// herdr_turn_test.go.
+
 import (
-	"bufio"
-	"bytes"
-	"context"
-	"encoding/base64"
+	"errors"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
+	"reflect"
+	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"gitlab.com/tanevanwifferen1/singularity/internal/config"
 )
 
-// fakeHerdr puts a stub `herdr` on PATH for the duration of the test and
-// returns the directory holding its log. The driver shells out to herdr for
-// everything, so this is what makes its whole loop testable without a herdr
-// server: the stub records every invocation and answers with the JSON shapes
-// herdr documents.
-func fakeHerdr(t *testing.T, paneText string) string {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the herdr stub is a shell script")
-	}
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "calls.log")
-	panePath := filepath.Join(dir, "pane.txt")
-	if err := os.WriteFile(panePath, []byte(paneText), 0o600); err != nil {
-		t.Fatalf("write pane fixture: %v", err)
-	}
-	script := `#!/bin/sh
-echo "$*" >> ` + logPath + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"tab":{"tab_id":"w1:t1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"result":{"type":"ok"}}' ;;
-  "agent prompt")     echo '{"result":{"agent":{"agent_status":"done"}}}' ;;
-  "agent read")       cat ` + panePath + ` ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-  *) echo "{\"error\":{\"code\":\"unexpected\",\"message\":\"$*\"}}" >&2; exit 1 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("write herdr stub: %v", err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return dir
-}
+func TestHerdrDriverStart(t *testing.T) {
+	f := newHCFake(t)
+	t.Setenv("HC_TERMINAL_ID", "t99")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/claude-config")
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	d.labels = map[string]string{herdrLabelAgent: "agent-7", "singl-test": "abc"}
 
-func newTestDriver(t *testing.T, out *bytes.Buffer) *herdrDriver {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	return &herdrDriver{
-		name:          "singltest",
-		kind:          "claude",
-		promptTimeout: 1000,
-		// Long enough that the poll loop never fires: these tests are about
-		// the turn's own emissions, in order.
-		pollInterval: time.Hour,
-		// Same for watchAgent's liveness check, unless a test overrides it.
-		watchInterval: time.Hour,
-		ctx:           ctx,
-		cancel:        cancel,
-		out:           bufio.NewWriter(out),
-		// A transcript dir with no file in it: the driver falls back to the
-		// pane unless a test writes records with writeTranscript.
-		transcript: newHerdrTranscriptTailer(t.TempDir(), "singltest-session"),
-		trustFile:  filepath.Join(t.TempDir(), ".claude.json"),
-	}
-}
-
-// writeTranscript appends records to the driver's claude transcript file,
-// creating it under a project directory the way claude does.
-func writeTranscript(t *testing.T, d *herdrDriver, records ...string) {
-	t.Helper()
-	dir := filepath.Join(d.transcript.configDir, "projects", "-tmp-project")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("mkdir transcript dir: %v", err)
-	}
-	f, err := os.OpenFile(filepath.Join(dir, d.transcript.sessionID+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatalf("open transcript: %v", err)
-	}
-	defer f.Close()
-	for _, r := range records {
-		if _, err := f.WriteString(r + "\n"); err != nil {
-			t.Fatalf("write transcript: %v", err)
-		}
-	}
-}
-
-func assistantText(text string) string {
-	return `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"` + text + `"}]}}`
-}
-
-// markerOrder returns the markers emitted, in order, with their payloads.
-func markerOrder(t *testing.T, out string) ([]string, []string) {
-	t.Helper()
-	var markers, payloads []string
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if line == "" {
-			continue
-		}
-		for _, m := range []string{herdrMarkerInit, herdrMarkerOut, herdrMarkerJSONL, herdrMarkerState, herdrMarkerErr} {
-			if strings.HasPrefix(line, m) {
-				decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(line, m))
-				if err != nil {
-					t.Fatalf("payload of %s is not base64: %v", m, err)
-				}
-				markers = append(markers, m)
-				payloads = append(payloads, string(decoded))
-				break
-			}
-		}
-	}
-	return markers, payloads
-}
-
-func TestHerdrDriverEmitsOutputBeforeState(t *testing.T) {
-	dir := fakeHerdr(t, paneSnapshot(t, 1))
-	// No transcript record ever appears (transcript saving off), so the
-	// turn's output has to come from the pane fallback: the prompt makes
-	// the pane change from the snapshot seeded at start to the one after
-	// the turn.
-	panePath := filepath.Join(dir, "pane.txt")
-	afterPath := filepath.Join(dir, "after.txt")
-	if err := os.WriteFile(afterPath, []byte(paneSnapshot(t, 2)), 0o600); err != nil {
-		t.Fatalf("write pane fixture: %v", err)
-	}
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"result":{"type":"ok"}}' ;;
-  "agent prompt")     cp ` + afterPath + ` ` + panePath + `; echo '{"result":{"agent":{"agent_status":"done"}}}' ;;
-  "agent read")       cat ` + panePath + ` ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("rewrite herdr stub: %v", err)
-	}
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
-
-	if code := d.run(strings.NewReader("T:" + base64.StdEncoding.EncodeToString([]byte("hello")) + "\n")); code != 0 {
-		t.Fatalf("run() = %d, want 0", code)
-	}
-
-	markers, payloads := markerOrder(t, out.String())
-	want := []string{herdrMarkerInit, herdrMarkerOut, herdrMarkerState}
-	if strings.Join(markers, ",") != strings.Join(want, ",") {
-		t.Fatalf("markers = %v, want %v (the turn's text must precede the state line, which is what\n"+
-			"ParseEvent turns into the BackendResult that marks the turn complete)", markers, want)
-	}
-	// The fallback is a diff against the baseline seeded at start, so it
-	// carries this turn's output and not the whole pane.
-	if !strings.Contains(payloads[1], "● DONE") || strings.Contains(payloads[1], "  120") {
-		t.Errorf("output payload = %q, want only the turn's own output", payloads[1])
-	}
-	if !strings.Contains(payloads[2], `"agent_status":"done"`) {
-		t.Errorf("state payload = %q, want herdr's prompt response", payloads[2])
-	}
-
-	calls, err := os.ReadFile(filepath.Join(dir, "calls.log"))
-	if err != nil {
-		t.Fatalf("read call log: %v", err)
-	}
-	for _, want := range []string{
-		// The pane ID must come from .result.root_pane.pane_id, not from
-		// whichever pane_id a grep happens to hit first.
-		"agent start singltest --kind claude --pane w1:p1",
-		"agent prompt singltest hello --wait",
-		// No transcript record for the turn, so the pane is read as the
-		// fallback — once the turn settled, from the scrollback source.
-		"agent read singltest --source recent-unwrapped",
-		// Closing the workspace on stdin EOF is what stops the claude
-		// session inside the pane.
-		"workspace close w1",
-	} {
-		if !strings.Contains(string(calls), want) {
-			t.Errorf("herdr was never called with %q\ncalls:\n%s", want, calls)
-		}
-	}
-}
-
-func TestHerdrDriverSurvivesFailedRead(t *testing.T) {
-	dir := fakeHerdr(t, "")
-	// Make only `agent read` fail, the way a closed pane or a reloading
-	// server does: exit 1 with JSON on stderr. Under the `set -e` shell
-	// script this replaces, that killed the driver mid-loop.
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"result":{"type":"ok"}}' ;;
-  "agent prompt")     echo '{"result":{"agent":{"agent_status":"done"}}}' ;;
-  "agent read")       echo '{"error":{"code":"pane_not_found","message":"pane is gone"}}' >&2; exit 1 ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("rewrite herdr stub: %v", err)
-	}
-
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
-	stdin := "T:" + base64.StdEncoding.EncodeToString([]byte("first")) + "\n" +
-		"T:" + base64.StdEncoding.EncodeToString([]byte("second")) + "\n"
-	if code := d.run(strings.NewReader(stdin)); code != 0 {
-		t.Fatalf("run() = %d, want 0 — a failed read must not end the driver", code)
-	}
-
-	markers, payloads := markerOrder(t, out.String())
-	// With no transcript record each turn falls back to one pane read once
-	// it settles; the stub fails it, so a turn reports the read error and
-	// then, regardless, its state.
-	want := []string{herdrMarkerInit, herdrMarkerErr, herdrMarkerState, herdrMarkerErr, herdrMarkerState}
-	if strings.Join(markers, ",") != strings.Join(want, ",") {
-		t.Fatalf("markers = %v, want %v (both turns still report a result)", markers, want)
-	}
-	if !strings.Contains(payloads[1], "pane_not_found") {
-		t.Errorf("error payload = %q, want the herdr error reported as an event", payloads[1])
-	}
-	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
-	if !strings.Contains(string(calls), "agent prompt singltest second") {
-		t.Errorf("the second prompt was never sent\ncalls:\n%s", calls)
-	}
-}
-
-func TestHerdrDriverRechecksStalledPrompt(t *testing.T) {
-	dir := fakeHerdr(t, "pane text\n")
-	// herdr returns agent_prompt_stalled when it sees no lifecycle change
-	// within five seconds of a prompt. The prompt did go in, so the driver
-	// must re-check the settled state instead of failing the turn.
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"result":{"type":"ok"}}' ;;
-  "agent prompt")     echo '{"error":{"code":"agent_prompt_stalled","message":"no lifecycle change"}}' >&2; exit 1 ;;
-  "agent wait")       echo '{"result":{"agent":{"agent_status":"done"}}}' ;;
-  "agent read")       echo "pane text" ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("rewrite herdr stub: %v", err)
-	}
-
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
-	d.run(strings.NewReader("T:" + base64.StdEncoding.EncodeToString([]byte("go")) + "\n"))
-
-	markers, payloads := markerOrder(t, out.String())
-	last := len(markers) - 1
-	if markers[last] != herdrMarkerState {
-		t.Fatalf("markers = %v, want a state line last", markers)
-	}
-	b := newHerdrTestBackend(t)
-	if ev := b.resultEventFromState(payloads[last]); ev.IsResultError {
-		t.Errorf("result = %+v, want a successful turn: a stalled *observation* is not a failed turn", ev)
-	}
-	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
-	if !strings.Contains(string(calls), "agent wait singltest") {
-		t.Errorf("the stalled prompt was never re-checked\ncalls:\n%s", calls)
-	}
-}
-
-func TestHerdrDriverPollsWhileTurnRuns(t *testing.T) {
-	dir := fakeHerdr(t, "pane text\n")
-	// A prompt that takes a while, so the transcript tail has to be the
-	// thing that produces output before the turn ends.
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"result":{"type":"ok"}}' ;;
-  "agent prompt")     sleep 1; echo '{"result":{"agent":{"agent_status":"done"}}}' ;;
-  "agent read")       echo "pane text" ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("rewrite herdr stub: %v", err)
-	}
-
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
-	d.pollInterval = 50 * time.Millisecond
-	// claude writes the transcript while the turn runs: one record early,
-	// one later — and the file itself only appears with the first record.
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		writeTranscript(t, d, assistantText("first"))
-		time.Sleep(300 * time.Millisecond)
-		writeTranscript(t, d, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}`)
-	}()
-	d.run(strings.NewReader("T:" + base64.StdEncoding.EncodeToString([]byte("go")) + "\n"))
-
-	markers, payloads := markerOrder(t, out.String())
-	var jsonl, pane []int
-	for i, m := range markers {
-		switch m {
-		case herdrMarkerJSONL:
-			jsonl = append(jsonl, i)
-		case herdrMarkerOut:
-			pane = append(pane, i)
-		}
-	}
-	if len(jsonl) != 2 {
-		t.Fatalf("got %d transcript markers (%v), want 2: the transcript must be tailed while the turn runs", len(jsonl), markers)
-	}
-	if markers[len(markers)-1] != herdrMarkerState || jsonl[1] > len(markers)-1 {
-		t.Errorf("markers = %v, want both transcript records before the state line", markers)
-	}
-	if !strings.Contains(payloads[jsonl[0]], `"first"`) || !strings.Contains(payloads[jsonl[1]], `"tool_use"`) {
-		t.Errorf("transcript payloads = %q, %q, want the records verbatim", payloads[jsonl[0]], payloads[jsonl[1]])
-	}
-	// The transcript covered the turn, so the pane is not read at all —
-	// that is the whole point: no rendered-TUI redraws in the output.
-	if len(pane) != 0 {
-		t.Errorf("got %d pane markers (%v), want none when the transcript covered the turn", len(pane), markers)
-	}
-	// (The one read at start seeds the fallback's baseline; none follows
-	// the prompt.)
-	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
-	_, afterPrompt, _ := strings.Cut(string(calls), "agent prompt")
-	if strings.Contains(afterPrompt, "agent read") {
-		t.Errorf("the pane was read although the transcript covered the turn\ncalls:\n%s", calls)
-	}
-}
-
-func TestHerdrDriverStartFailsHardOnUnrecoverableError(t *testing.T) {
-	dir := fakeHerdr(t, "")
-	// agent_not_ready is the one documented recoverable start failure; any
-	// other code (here standing in for an unsupported --kind or a pane not
-	// at a shell prompt) must fail immediately instead of waiting for an
-	// agent that will never come up.
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"error":{"code":"kind_unsupported","message":"no such agent kind"}}' >&2; exit 1 ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-  *) echo "{\"error\":{\"code\":\"unexpected\",\"message\":\"$*\"}}" >&2; exit 1 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("rewrite herdr stub: %v", err)
-	}
-
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
-	if code := d.run(strings.NewReader("")); code != 1 {
-		t.Fatalf("run() = %d, want 1: a hard agent-start failure must not be swallowed", code)
-	}
-	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
-	if strings.Contains(string(calls), "agent wait") {
-		t.Errorf("driver fell back to `agent wait` for a non-agent_not_ready failure\ncalls:\n%s", calls)
-	}
-}
-
-func TestHerdrDriverStartRecoversFromAgentNotReady(t *testing.T) {
-	dir := fakeHerdr(t, "")
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"error":{"code":"agent_not_ready","message":"still booting"}}' >&2; exit 1 ;;
-  "agent wait")       echo '{"result":{"agent":{"agent_status":"idle"}}}' ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-  *) echo "{\"error\":{\"code\":\"unexpected\",\"message\":\"$*\"}}" >&2; exit 1 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("rewrite herdr stub: %v", err)
-	}
-
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
 	if code := d.run(strings.NewReader("")); code != 0 {
-		t.Fatalf("run() = %d, want 0: agent_not_ready is the documented recoverable case", code)
+		t.Fatalf("run() = %d, want 0\n%s", code, out.String())
 	}
-	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
-	// Not agent wait's plain default, which also accepts "blocked" as
-	// settled — a blocked agent is not actually ready for the first prompt.
-	if !strings.Contains(string(calls), "agent wait singltest --until idle --until done") {
-		t.Errorf("recovery wait did not restrict itself to idle/done\ncalls:\n%s", calls)
-	}
-}
-
-func TestHerdrDriverPromptChunksOversizedText(t *testing.T) {
-	dir := fakeHerdr(t, "done\n")
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"result":{"type":"ok"}}' ;;
-  "agent get")        echo '{"result":{"agent":{"agent_status":"idle"}}}' ;;
-  "pane send-text")   echo '{"result":{"type":"ok"}}' ;;
-  "agent send-keys")  echo '{"result":{"type":"ok"}}' ;;
-  "agent wait")       echo '{"result":{"agent":{"agent_status":"done"}}}' ;;
-  "agent read")       echo "done" ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-  *) echo "{\"error\":{\"code\":\"unexpected\",\"message\":\"$*\"}}" >&2; exit 1 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("rewrite herdr stub: %v", err)
+	if got := payloadsOf(t, out.String(), herdrMarkerInit); len(got) != 1 || got[0] != "t1k" {
+		t.Errorf("init payloads = %q, want the terminal address t1k", got)
 	}
 
-	big := strings.Repeat("x", herdrMaxPromptArgBytes+1)
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
-	if code := d.run(strings.NewReader("T:" + base64.StdEncoding.EncodeToString([]byte(big)) + "\n")); code != 0 {
-		t.Fatalf("run() = %d, want 0", code)
+	runs := f.calls("terminal.run")
+	if len(runs) != 1 {
+		t.Fatalf("terminal.run called %d times", len(runs))
 	}
-
-	markers, payloads := markerOrder(t, out.String())
-	last := len(markers) - 1
-	if markers[last] != herdrMarkerState || !strings.Contains(payloads[last], `"agent_status":"done"`) {
-		t.Fatalf("markers = %v, want a successful state line last", markers)
+	p := runs[0].Params
+	// Absolute: an hc terminal does not get the daemon's PATH lookup.
+	wantArgv := []any{f.claude, "--session-id", "singltest-session"}
+	if !reflect.DeepEqual(p["argv"], wantArgv) {
+		t.Errorf("argv = %v, want %v", p["argv"], wantArgv)
 	}
-	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
-	if strings.Contains(string(calls), "agent prompt") {
-		t.Errorf("oversized prompt went through `agent prompt` (one argv entry) instead of being chunked\ncalls:\n%s", calls)
+	cwd, _ := os.Getwd()
+	host, _ := os.Hostname()
+	if p["name"] != "singltest" || p["cwd"] != cwd || p["no_parent"] != true || p["no_notify"] != true {
+		t.Errorf("run params = %v", p)
 	}
-	if !strings.Contains(string(calls), "pane send-text") {
-		t.Errorf("oversized prompt was never typed into the pane\ncalls:\n%s", calls)
+	if _, set := p["on"]; set {
+		t.Errorf("on = %v, want it left out", p["on"])
 	}
-	if !strings.Contains(string(calls), "agent send-keys singltest enter") {
-		t.Errorf("oversized prompt was never submitted with Enter\ncalls:\n%s", calls)
-	}
-}
-
-func TestHerdrDriverWatchAgentExitsWhenSessionIsGone(t *testing.T) {
-	dir := fakeHerdr(t, "")
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w1:p1"},"workspace":{"workspace_id":"w1"}}}' ;;
-  "agent start")      echo '{"result":{"type":"ok"}}' ;;
-  "agent get")        echo '{"error":{"code":"agent_not_found","message":"agent target singltest not found"}}' >&2; exit 1 ;;
-  "workspace close")  echo '{"result":{"type":"ok"}}' ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
-		t.Fatalf("rewrite herdr stub: %v", err)
-	}
-
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
-	d.watchInterval = 20 * time.Millisecond
-
-	// relay would otherwise block forever on this pipe's read end: the point
-	// is that watchAgent, not stdin EOF, is what ends the driver.
-	pr, pw := io.Pipe()
-	t.Cleanup(func() { _ = pw.Close() })
-
-	done := make(chan int, 1)
-	go func() { done <- d.run(pr) }()
-
-	select {
-	case code := <-done:
-		if code == 0 {
-			t.Error("run() = 0, want a non-zero exit: the driver noticed its agent is gone")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("driver did not exit after its agent became agent_not_found")
-	}
-
-	markers, payloads := markerOrder(t, out.String())
-	found := false
-	for i, m := range markers {
-		if m == herdrMarkerErr && strings.Contains(payloads[i], "agent_not_found") {
-			found = true
+	labels := p["labels"].(map[string]any)
+	for k, want := range map[string]string{
+		"singl": "1", "singl.agent": "agent-7", "singl.host": host, "singl.workdir": cwd,
+		"singl.driver": strconv.Itoa(os.Getpid()), "singl-test": "abc",
+	} {
+		if labels[k] != want {
+			t.Errorf("label %s = %v, want %q", k, labels[k], want)
 		}
 	}
-	if !found {
-		t.Errorf("markers = %v, want an error event reporting agent_not_found", markers)
+	if where, _ := labels["where"].(string); !strings.HasPrefix(where, "singl agent-7 · ") {
+		t.Errorf("where = %q, want a readable `hc ls` column", where)
 	}
-}
-
-func TestTerminateProcessSignalsBeforeKilling(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("SIGTERM handling is not portable to windows")
-	}
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "cleaned")
-	ready := filepath.Join(dir, "ready")
-	// Stands in for the driver: it has work to finish on the way out (there,
-	// closing the herdr workspace) and only gets to do it if it is signalled
-	// rather than SIGKILLed.
-	cmd := exec.Command("sh", "-c", `trap 'printf done > `+marker+`; exit 0' TERM
-printf ready > `+ready+`
-while :; do sleep 0.05; done`)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	// Signalling before the trap is installed would just terminate it, which
-	// would prove nothing.
-	for i := 0; ; i++ {
-		if _, err := os.Stat(ready); err == nil {
-			break
+	env := p["env"].(map[string]any)
+	for _, k := range herdrChildEnvVars {
+		if v, set := env[k]; !set || v != "" {
+			t.Errorf("env[%s] = %v (set %v), want blanked", k, v, set)
 		}
-		if i > 200 {
-			t.Fatal("helper process never installed its signal handler")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
-
-	start := time.Now()
-	if err := terminateProcess(cmd.Process, done, 5*time.Second); err != nil {
-		t.Fatalf("terminateProcess: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 4*time.Second {
-		t.Errorf("took %s — it waited out the grace period instead of noticing the clean exit", elapsed)
-	}
-	if _, err := os.ReadFile(marker); err != nil {
-		t.Errorf("the process never ran its cleanup handler: %v", err)
-	}
-}
-
-func TestTerminateProcessKillsWithoutGrace(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("signal handling is not portable to windows")
-	}
-	// Zero grace is what every backend that does not implement
-	// GracefulBackend gets: straight to SIGKILL, unchanged behaviour.
-	cmd := exec.Command("sh", "-c", `trap '' TERM; while :; do sleep 0.05; done`)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
-	if err := terminateProcess(cmd.Process, done, 0); err != nil {
-		t.Fatalf("terminateProcess: %v", err)
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("process ignoring SIGTERM was not killed")
-	}
-}
-
-// TestHerdrDriverLiveIntegration exercises the real driver against a real
-// herdr server and a real interactive claude session. The stub-based tests
-// above prove the protocol and the ordering; only a live run proves the
-// process actually stays attached, that herdr accepts the commands as
-// written, and that a real completion signal comes back. Skipped wherever
-// herdr, claude or a running herdr server are absent (CI, most dev machines).
-func TestHerdrDriverLiveIntegration(t *testing.T) {
-	if _, err := exec.LookPath("claude"); err != nil {
-		t.Skip("claude not installed")
-	}
-	if err := herdrPreflight(); err != nil {
-		t.Skipf("herdr not usable: %v", err)
+	if env["CLAUDE_NO_ANALYTICS"] != "true" || env["CLAUDE_CONFIG_DIR"] != "/tmp/claude-config" || env["PATH"] != os.Getenv("PATH") {
+		t.Errorf("env = %v", env)
 	}
 
-	// The driver is a subcommand of the singularity binary, so the test has
-	// to build it (see herdrBackend.Binary).
-	bin := filepath.Join(t.TempDir(), "singularity")
-	build := exec.Command("go", "build", "-o", bin, "gitlab.com/tanevanwifferen1/singularity/cmd/singularity")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build singularity: %v: %s", err, out)
-	}
-
-	SetModels(config.DefaultModelsConfig())
-	t.Cleanup(func() { SetModels(nil) })
-
-	b := &herdrBackend{name: "singlit-" + randomHex(4)}
-	cmd := exec.Command(bin, b.Args("", "", 0, nil)...)
-	cmd.Dir = t.TempDir()
-	cmd.Env = b.Env()
-	stdin, err := cmd.StdinPipe()
+	// hc starts its core from the first caller's environment.
+	connectEnv, err := os.ReadFile(f.dir + "/env")
 	if err != nil {
-		t.Fatalf("StdinPipe: %v", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("StdoutPipe: %v", err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-
-	lines := make(chan string, 256)
-	go func() {
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 0, 256*1024), 1024*1024)
-		for scanner.Scan() {
-			lines <- scanner.Text()
-		}
-		close(lines)
-	}()
-
-	// events collects what the backend makes of the driver's output, which
-	// is the thing the engine actually consumes.
-	var mu sync.Mutex
-	var text []string
-	var results []*BackendEvent
-	go func() {
-		for line := range lines {
-			evs, _ := b.ParseEvent([]byte(line))
-			mu.Lock()
-			for _, ev := range evs {
-				switch ev.Kind {
-				case BackendText:
-					text = append(text, ev.Content)
-				case BackendResult:
-					results = append(results, ev)
-				}
-			}
-			mu.Unlock()
-		}
-	}()
-
-	waitFor := func(what string, timeout time.Duration, cond func() bool) {
-		t.Helper()
-		deadline := time.Now().Add(timeout)
-		for time.Now().Before(deadline) {
-			mu.Lock()
-			ok := cond()
-			mu.Unlock()
-			if ok {
-				return
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
-		t.Fatalf("timed out waiting for %s", what)
-	}
-
-	task, err := b.InitialInput("Reply with exactly the single word OK and nothing else.", "")
-	if err != nil {
-		t.Fatalf("InitialInput: %v", err)
-	}
-	// The driver only reads stdin once the agent is up, so writing straight
-	// away is fine — the pipe buffers it.
-	if _, err := stdin.Write(task); err != nil {
-		t.Fatalf("write task: %v", err)
-	}
-
-	waitFor("the turn to settle", 4*time.Minute, func() bool { return len(results) > 0 })
-	mu.Lock()
-	result := results[0]
-	transcript := strings.Join(text, "\n")
-	mu.Unlock()
-
-	if result.IsResultError {
-		t.Fatalf("turn result = %+v, want a successful BackendResult", result)
-	}
-	if !strings.Contains(transcript, "OK") {
-		t.Errorf("transcript = %q, want the agent's reply (OK) in the text events", transcript)
-	}
-	// The text must arrive before the result: handleResult treats the result
-	// as "turn complete" and consumers read the transcript on that signal.
-	if len(text) == 0 {
-		t.Error("no BackendText was emitted before the turn's result")
-	}
-
-	if err := stdin.Close(); err != nil {
-		t.Fatalf("close stdin: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Errorf("driver exit: %v, want a clean exit after stdin EOF", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Error("driver did not exit within 30s of stdin EOF")
-	}
-
-	// The workspace must be gone: leaving it open leaves an unsupervised
-	// claude running in it.
-	if out, err := exec.Command("herdr", "agent", "list").Output(); err == nil {
-		if strings.Contains(string(out), b.name) {
-			t.Errorf("herdr agent %q is still live after the driver exited: %s", b.name, out)
-		}
-	}
-}
-
-// TestHerdrDriverForgivesTimeoutWhileBlocked: a herdr `timeout` on a turn in
-// which the agent was waiting on the operator is not the turn's outcome —
-// the driver waits again instead of reporting a failed turn.
-func TestHerdrDriverForgivesTimeoutWhileBlocked(t *testing.T) {
-	dir := fakeHerdr(t, "")
-	// The prompt times out; the wait that follows settles the turn.
-	script := `#!/bin/sh
-echo "$*" >> ` + filepath.Join(dir, "calls.log") + `
-case "$1 $2" in
-  "agent get")    echo '{"result":{"agent":{"agent_status":"idle","state_change_seq":1}}}' ;;
-  "agent prompt") echo '{"error":{"code":"timeout","message":"timed out"}}'; exit 1 ;;
-  "agent wait")   echo '{"result":{"agent":{"agent_status":"done"}}}' ;;
-  *) echo '{"result":{"type":"ok"}}' ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "herdr"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
-	before := d.observeAgent()
-
-	// Not blocked: the timeout stands.
-	if got := d.awaitAnswered(d.promptDirect("hi", before)); herdrErrorCode(got) != "timeout" {
-		t.Fatalf("unblocked turn settled as %s, want the timeout reported", got)
+	for _, kv := range strings.Split(string(connectEnv), "\n") {
+		if strings.HasPrefix(kv, "HC_TERMINAL_ID=") || strings.HasPrefix(kv, "CLAUDECODE=") {
+			t.Errorf("hc connect inherited %q", kv)
+		}
 	}
+	f.assertDestroyed("t1k")
+}
 
-	// Blocked at some point during the wait: forgiven, and waited out.
-	d.blockedSeen.Store(true)
-	got := d.awaitAnswered(d.promptDirect("hi", before))
-	if herdrErrorCode(got) != "" || !strings.Contains(got, `"done"`) {
-		t.Fatalf("blocked turn settled as %s, want the wait's done state", got)
+// pressed lists the keys sent to the terminal, in order.
+func pressed(f *hcFake) string {
+	var keys []string
+	for _, c := range f.calls("terminal.keys") {
+		for _, k := range c.Params["keys"].([]any) {
+			keys = append(keys, k.(string))
+		}
 	}
-	calls, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
-	if !strings.Contains(string(calls), "agent wait singltest --until idle --until done") {
-		t.Errorf("driver did not re-wait after the forgiven timeout:\n%s", calls)
+	return strings.Join(keys, " ")
+}
+
+func TestHerdrDriverAnswersTrustDialog(t *testing.T) {
+	f := newHCFake(t)
+	// As on the real claude: the first "down" is dropped, so the screen
+	// still shows "No, exit" selected on the second look. After "enter" the
+	// status is gone for a moment, and then claude is idle.
+	for n := 1; n <= 3; n++ {
+		f.reply("terminal.get", n, "get.blocked_trust")
+	}
+	f.reply("terminal.read", 1, "read.trust_no")
+	f.reply("terminal.read", 2, "read.trust_no")
+	f.reply("terminal.read", 3, "read.trust_yes")
+	f.reply("terminal.get", 4, "get.plain_live")
+	f.reply("terminal.wait", 1, "wait.startup_blocked")
+	f.reply("terminal.wait", 5, "wait.startup_idle")
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+
+	if code := d.run(strings.NewReader("")); code != 0 {
+		t.Fatalf("run() = %d, want 0\n%s", code, out.String())
+	}
+	if got := pressed(f); got != "down down enter" {
+		t.Errorf("keys = %q, want enter only once \"Yes\" is selected", got)
 	}
 }
 
-// TestHerdrRelayTracksBlockedLines: the engine's B:1 / B:0 stdin lines set
-// the driver's blocked flag without being mistaken for prompts.
-func TestHerdrRelayTracksBlockedLines(t *testing.T) {
-	dir := fakeHerdr(t, "")
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
+// With "No, exit" selected, enter would end claude.
+func TestHerdrDriverNeverConfirmsNo(t *testing.T) {
+	f := newHCFake(t)
+	f.reply("terminal.get", 0, "get.blocked_trust")
+	f.reply("terminal.read", 0, "read.trust_no")
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	d.timing.trustGrace = 200 * time.Millisecond
+	err := d.start()
+	d.cleanup()
+	if err == nil || !strings.Contains(err.Error(), "blocked at startup") || !strings.Contains(err.Error(), "No, exit") {
+		t.Fatalf("start() = %v, want a blocked error showing the screen", err)
+	}
+	if got := pressed(f); !strings.HasPrefix(got, "down") || strings.Contains(got, "enter") {
+		t.Errorf("keys = %q", got)
+	}
+}
 
-	d.relay(strings.NewReader("B:1\n"))
-	if !d.blocked.Load() || !d.blockedSeen.Load() {
+func TestHerdrDriverStartFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		arrange func(f *hcFake)
+		want    []string
+		created bool
+	}{
+		{"blocked on something else", func(f *hcFake) {
+			f.replyRaw("terminal.get", 0, fixtureWith(f.t, "get.blocked_trust", map[string]any{
+				"status": map[string]any{"state": "blocked", "kind": "auth", "msg": "log in"}}))
+		}, []string{"blocked at startup", "auth: log in"}, true},
+		{"claude exits", func(f *hcFake) {
+			f.reply("terminal.get", 0, "get.exited")
+		}, []string{"exited during startup", "exit code 3", "hello-fixture"}, true},
+		{"claude never reports", func(f *hcFake) {
+			f.reply("terminal.get", 0, "get.plain_live")
+		}, []string{"was not ready within"}, true},
+		{"program cannot start", func(f *hcFake) {
+			f.reply("terminal.run", 0, "error.spawn_failed")
+		}, []string{"spawn_failed"}, false},
+		{"server down", func(f *hcFake) { f.down() },
+			[]string{"not reachable", "cannot start core", "server start`"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHCFake(t)
+			tc.arrange(f)
+			var out syncBuffer
+			d := newTestDriver(t, f, &out)
+			d.timing.trustGrace = 100 * time.Millisecond
+			d.timing.start = 800 * time.Millisecond
+
+			err := d.start()
+			if err == nil {
+				t.Fatal("start() = nil, want an error")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q lacks %q", err, want)
+				}
+			}
+			d.cleanup()
+			if tc.created {
+				f.assertDestroyed("t1k")
+			} else if n := len(f.calls("terminal.kill")); n != 0 {
+				t.Errorf("killed %d terminals although none was created", n)
+			}
+		})
+	}
+}
+
+func TestHerdrDriverRunExitsNonZeroAndCleansUpWhenStartFails(t *testing.T) {
+	f := newHCFake(t)
+	f.reply("terminal.get", 0, "get.exited")
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	if code := d.run(strings.NewReader("")); code != 1 {
+		t.Fatalf("run() = %d, want 1", code)
+	}
+	f.assertDestroyed("t1k")
+}
+
+func TestHerdrDriverRetriesWithoutNameWhenTaken(t *testing.T) {
+	f := newHCFake(t)
+	f.reply("terminal.run", 1, "error.name_taken")
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	if code := d.run(strings.NewReader("")); code != 0 {
+		t.Fatalf("run() = %d, want 0", code)
+	}
+	runs := f.calls("terminal.run")
+	if len(runs) != 2 || runs[1].Params["name"] != nil {
+		t.Errorf("run calls = %+v, want a second one without a name", runs)
+	}
+}
+
+func TestHerdrDriverReapsOrphansAtStart(t *testing.T) {
+	f := newHCFake(t)
+	f.replyRaw("terminal.list", 0, reapList(t, testHost(t)))
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	if code := d.run(strings.NewReader("")); code != 0 {
+		t.Fatalf("run() = %d, want 0", code)
+	}
+	f.assertDestroyed("t-orphan")
+}
+
+func TestHerdrDriverExitsWhenTerminalGoesAway(t *testing.T) {
+	for name, arrange := range map[string]func(f *hcFake){
+		"removed": func(f *hcFake) {
+			f.reply("terminal.get", 0, "error.not_found")
+			f.reply("terminal.get", 1, "get.idle")
+			f.reply("terminal.kill", 0, "error.not_found")
+		},
+		"finished": func(f *hcFake) {
+			f.reply("terminal.get", 0, "get.exited")
+			f.reply("terminal.get", 1, "get.idle")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newHCFake(t)
+			arrange(f)
+			var out syncBuffer
+			d := newTestDriver(t, f, &out)
+			d.timing.watch = 20 * time.Millisecond
+
+			// relay blocks on this pipe for ever: the liveness check, not
+			// stdin EOF, must end the driver.
+			pr, pw := io.Pipe()
+			t.Cleanup(func() { _ = pw.Close() })
+			done := make(chan int, 1)
+			go func() { done <- d.run(pr) }()
+
+			select {
+			case code := <-done:
+				if code == 0 {
+					t.Error("run() = 0, want non-zero")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("driver did not notice that its terminal is gone")
+			}
+			if errs := payloadsOf(t, out.String(), herdrMarkerErr); len(errs) != 1 || !strings.Contains(errs[0], "is gone") {
+				t.Errorf("errors = %q", errs)
+			}
+			if len(f.calls("terminal.kill")) == 0 {
+				t.Error("no cleanup")
+			}
+		})
+	}
+}
+
+func TestHerdrDriverToleratesTransientLivenessErrors(t *testing.T) {
+	f := newHCFake(t)
+	f.replyRaw("terminal.get", 0, "not json")
+	f.reply("terminal.get", 1, "get.idle")
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	d.timing.watch = 10 * time.Millisecond
+	pr, pw := io.Pipe()
+	done := make(chan int, 1)
+	go func() { done <- d.run(pr) }()
+	waitUntil(t, "several liveness checks", func() bool { return len(f.calls("terminal.get")) >= 4 })
+	_ = pw.Close()
+	if code := <-done; code != 0 {
+		t.Fatalf("run() = %d, want 0", code)
+	}
+}
+
+// cleanup is what the SIGTERM handler runs, with a turn possibly in flight.
+func TestHerdrDriverCleanupDuringTurn(t *testing.T) {
+	f := newHCFake(t)
+	f.hook("terminal.send", 1, "exec sleep 20")
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	pr, pw := io.Pipe()
+	done := make(chan int, 1)
+	go func() { done <- d.run(pr) }()
+	if _, err := pw.Write(herdrTaskLine("long job")); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the prompt to be sent", func() bool { return len(f.calls("terminal.send")) > 0 })
+
+	start := time.Now()
+	d.cleanup()
+	d.cleanup() // a second caller is harmless
+	if took := time.Since(start); took > herdrTerminationGrace {
+		t.Errorf("cleanup took %s, longer than the grace period", took)
+	}
+	_ = pw.Close()
+	<-done
+	f.assertDestroyed("t1k")
+	if n := len(f.calls("terminal.kill")); n != 1 {
+		t.Errorf("terminal.kill called %d times, want 1", n)
+	}
+	if got := states(t, out.String()); len(got) != 0 {
+		t.Errorf("states = %+v, want none: a killed agent's turn is not news", got)
+	}
+}
+
+func TestHerdrDestroy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		arrange func(f *hcFake)
+		wantRm  int
+		wantErr bool
+	}{
+		{"kill then rm", func(*hcFake) {}, 1, false},
+		{"already removed", func(f *hcFake) { f.reply("terminal.kill", 0, "error.not_found") }, 0, false},
+		{"removed in between", func(f *hcFake) { f.reply("terminal.rm", 0, "error.not_found") }, 1, false},
+		{"still live once", func(f *hcFake) { f.reply("terminal.rm", 1, "error.rm_live") }, 2, false},
+		{"stays live", func(f *hcFake) { f.reply("terminal.rm", 0, "error.rm_live") }, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHCFake(t)
+			tc.arrange(f)
+			err := hcClient{bin: f.bin}.destroy(t.Context(), "t1k")
+			if (err != nil) != tc.wantErr {
+				t.Errorf("destroy = %v, want error: %v", err, tc.wantErr)
+			}
+			if n := len(f.calls("terminal.rm")); n != tc.wantRm {
+				t.Errorf("terminal.rm called %d times, want %d", n, tc.wantRm)
+			}
+		})
+	}
+}
+
+type brokenPipe struct{}
+
+func (brokenPipe) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// A reader that died (a SIGKILLed one-shot caller) must not leave claude.
+func TestHerdrDriverCleansUpWhenStdoutIsGone(t *testing.T) {
+	f := newHCFake(t)
+	d := newTestDriver(t, f, &syncBuffer{})
+	d.out.Reset(brokenPipe{})
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	done := make(chan int, 1)
+	go func() { done <- d.run(pr) }()
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Errorf("run() = %d, want 1", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("driver kept running with nobody reading")
+	}
+	f.assertDestroyed("t1k")
+}
+
+// TestHerdrDriverForgivesTurnLimitWhileBlocked: the time the agent waits on
+// operator questions does not count against the turn limit, so a wait past
+// it neither interrupts claude nor fails the turn.
+func TestHerdrDriverForgivesTurnLimitWhileBlocked(t *testing.T) {
+	f := newHCFake(t)
+	f.hook("terminal.send", 1, "sleep 0.4")
+	f.reply("terminal.send", 0, "send.wait_checkin")
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	d.timing.turn = 300 * time.Millisecond
+	d.waits.set(true)
+
+	if code := d.run(taskLines("ask me")); code != 0 {
+		t.Fatalf("run() = %d\n%s", code, out.String())
+	}
+	if s := oneState(t, out.String()); !s.OK {
+		t.Errorf("state = %+v, want the turn waited out", s)
+	}
+	if n := len(f.calls("terminal.interrupt")); n != 0 {
+		t.Errorf("interrupt called %d times while blocked", n)
+	}
+}
+
+// TestHerdrRelayTracksBlockedLines: the engine's B:1 / B:0 stdin lines run
+// the driver's blocked clock without being mistaken for prompts.
+func TestHerdrRelayTracksBlockedLines(t *testing.T) {
+	f := newHCFake(t)
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	backend := NewHerdrBackend().(BlockAwareBackend)
+
+	d.relay(strings.NewReader(string(backend.BlockedInput(true))))
+	if _, waiting := d.waits.elapsed(); !waiting {
 		t.Fatal("B:1 did not mark the driver blocked")
 	}
-	d.relay(strings.NewReader("B:0\n"))
-	if d.blocked.Load() {
-		t.Fatal("B:0 did not clear the blocked flag")
+	time.Sleep(20 * time.Millisecond)
+	d.inbox = newHerdrInbox() // the first relay saw its stdin end
+	d.relay(strings.NewReader(string(backend.BlockedInput(false))))
+	waited, waiting := d.waits.elapsed()
+	if waiting || waited < 20*time.Millisecond {
+		t.Errorf("after B:0: waited %s, waiting %v", waited, waiting)
 	}
-	if !d.blockedSeen.Load() {
-		t.Error("blockedSeen must survive B:0: the wait in flight was blocked for part of it")
+	if again, _ := d.waits.elapsed(); again != waited {
+		t.Errorf("the clock kept running after B:0: %s then %s", waited, again)
 	}
-	if calls, _ := os.ReadFile(filepath.Join(dir, "calls.log")); strings.Contains(string(calls), "agent prompt") {
-		t.Errorf("a blocked line was submitted as a prompt:\n%s", calls)
+	if n := len(f.calls("terminal.send")); n != 0 {
+		t.Errorf("a blocked line was submitted as a prompt (%d sends)", n)
 	}
 }

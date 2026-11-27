@@ -2,13 +2,14 @@ package engine
 
 // UnattendedSessionCommand delegates to pi. The interface contract (see
 // backend.go) wants one exec that runs a tool-enabled session to completion
-// without ever blocking on input. herdr's value is the opposite of that — it
-// drives claude's interactive TUI in a pane precisely because `claude --print`
-// is refused on a Max-plan subscription — so nothing behind Binary()/Args()
-// fits the unattended, single-exec shape. pi does: it has no permission
-// prompts and its print mode carries no Max-plan restriction (see
-// backend_pi_session.go), so the rebase-conflict resolution in worktree.go
-// keeps working under `ai.provider: herdr` instead of failing loudly.
+// and takes the session with it when it dies. rebaseWithAgent (worktree.go)
+// SIGKILLs that process on its timeout or on cancel and then runs
+// `git rebase --abort`. An hc terminal belongs to the hc server, not to the
+// process that asked for it: a killed driver would leave claude editing the
+// worktree while the rebase is aborted under it, until a later reap. `hc
+// exec` has no terminal, so for claude it is print mode, which the Max-plan
+// auth this backend exists for refuses. pi in print mode has neither problem
+// (see backend_pi_session.go).
 func (b *herdrBackend) UnattendedSessionCommand(prompt string) (string, []string, error) {
 	return NewPiBackend("").UnattendedSessionCommand(prompt)
 }

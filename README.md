@@ -66,6 +66,7 @@ An embedded Claude Code agent pool that manages up to 10 concurrent subprocesses
 - **Worktree isolation** — each agent gets a disposable worktree, auto-merged on success
 - **Timeout enforcement** — kill runaway agents after a configurable duration
 - **Cross-repo context injection** — in project mode, agents receive context files from all repos in the project so they understand the full system
+- **Backends** — claude (stream-json), pi (RPC), or herdr: interactive claude in a [herdr core](cmd/singl/prime.md) (`hc`) terminal that you can attach to and steer mid-turn, for Max-plan auth (needs `hc` or `herdr-core` and `claude` on the daemon's PATH; override the binary with `ai.herdr_binary`)
 
 The agent view (`F5`) provides a split-pane console: agent list on the left, live streaming output on the right.
 

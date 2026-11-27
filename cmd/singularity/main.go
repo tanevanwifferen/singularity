@@ -73,10 +73,10 @@ Usage:
   singularity project init           scan cwd for git repos → projects config
   singularity project generate-config <dir>
                                      print a project config JSON for <dir>
-  singularity herdr-driver …         internal: drive one claude session in a
-                                     herdr pane (spawned by the herdr backend)
+  singularity herdr-driver …         internal: drive one claude session in an
+                                     hc terminal (spawned by the herdr backend)
   singularity herdr-oneshot <prompt> internal: one prompt-in/text-out call
-                                     through a throwaway herdr pane
+                                     through a throwaway hc terminal
   singularity mcp-questions …        internal: the MCP server that gives an
                                      agent its ask_questions tool
   singularity version                print version

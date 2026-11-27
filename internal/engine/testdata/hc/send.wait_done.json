@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","result":{"started":true,"status":"idle","turn":0,"wait":{"children":[],"ended":true,"exit_code":null,"reason":"status","signal":null,"status":"done","terminal":"t1k","turn":1}}}

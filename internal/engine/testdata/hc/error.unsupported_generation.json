@@ -1,0 +1,1 @@
+{"error":{"code":-32000,"data":{"hint":"this core speaks generation 1","kind":"unsupported_generation"},"message":"protocol generation 99 not supported"},"id":1,"jsonrpc":"2.0"}

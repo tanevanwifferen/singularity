@@ -9,7 +9,7 @@ import (
 
 // Backend abstracts the coding-agent subprocess protocol.
 // Three implementations are provided: ClaudeBackend (stream-json), PiBackend
-// (RPC), and herdrBackend (herdr driving an interactive claude — see
+// (RPC), and herdrBackend (an interactive claude in a herdr core terminal — see
 // backend_herdr.go for why: claude --print is rejected on Max-plan auth).
 // Each agent owns its own Backend instance so implementations may keep per-agent state.
 type Backend interface {
@@ -112,10 +112,10 @@ type BackendEvent struct {
 	// Session init
 	SessionID string
 	Model     string
-	// PaneID is set by the herdr backend on session init: the herdr pane
-	// hosting the agent's claude session, so a human can find it directly
-	// (`herdr pane get <id>`, or attach to it). Other backends leave it empty.
-	PaneID string
+	// Terminal is set by the herdr backend on session init: the address of
+	// the hc terminal running the agent's claude, so a human can find it
+	// (`hc attach <address>`). Other backends leave it empty.
+	Terminal string
 
 	// Result
 	CostUSD       float64
@@ -130,10 +130,9 @@ type BackendEvent struct {
 // happen, since one instance is installed as that default at startup
 // (internal/daemon/cmd.go).
 //
-// herdrBackend needs this: its state includes the herdr agent name, which
-// herdr requires to be unique among live agents, so two concurrent agents on
-// one instance would fight over the same herdr session. A stateless backend
-// simply does not implement it.
+// herdrBackend needs this: its state includes the hc terminal name and the
+// claude session id, so two concurrent agents on one instance would fight
+// over both. A stateless backend simply does not implement it.
 type PerAgentBackend interface {
 	// NewForAgent returns a fresh Backend for the given agent ID. The
 	// receiver is left untouched and may be reused as a template.
@@ -146,8 +145,8 @@ type PerAgentBackend interface {
 // back to SIGKILL; a backend that does not implement it is SIGKILLed
 // immediately, as before.
 //
-// herdrBackend needs this too: the pane and the interactive claude inside it
-// belong to the herdr server, not to the driver process, so a driver killed
+// herdrBackend needs this too: the terminal and the interactive claude inside
+// it belong to the hc server, not to the driver process, so a driver killed
 // outright leaves both running.
 type GracefulBackend interface {
 	TerminationGrace() time.Duration
@@ -168,13 +167,19 @@ type PreflightChecker interface {
 // this a backend-internal default can time out a turn well before the
 // operator's own --timeout would, or ignore a shorter one entirely.
 //
-// herdrBackend needs this: `herdr agent prompt --wait` has its own
-// --prompt-timeout-ms, separate from (and previously oblivious to) the
-// agent's --timeout.
+// herdrBackend needs this: its driver limits each turn (--turn-timeout-ms),
+// 30 minutes unless told otherwise.
 type TimeoutAwareBackend interface {
 	// SetTurnTimeout tells the backend the agent's configured overall
 	// timeout. Called once, before the backend's subprocess is started.
 	SetTurnTimeout(d time.Duration)
+}
+
+// LabelledBackend is implemented by backends that can tag what they create
+// outside this process. Engine.StartAgent passes what it knows about the
+// agent beyond its ID, before the backend's subprocess is started.
+type LabelledBackend interface {
+	SetLabels(labels map[string]string)
 }
 
 // currentModels holds the active model table. nil means "use the compiled-in

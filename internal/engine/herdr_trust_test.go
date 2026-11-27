@@ -148,12 +148,14 @@ func TestHerdrTrustWorkDirMarksSymlinkTargetToo(t *testing.T) {
 	}
 }
 
-// The driver marks its cwd trusted before it creates the pane: the dialog
+// The driver marks its cwd trusted before it starts the terminal: the dialog
 // is what blocked the first prompt of every agent on a fresh worktree.
 func TestHerdrDriverStartTrustsWorkDir(t *testing.T) {
-	fakeHerdr(t, "")
-	var out bytes.Buffer
-	d := newTestDriver(t, &out)
+	f := newHCFake(t)
+	var out syncBuffer
+	d := newTestDriver(t, f, &out)
+	// Checked from inside terminal.run: it must be marked by then.
+	f.hook("terminal.run", 1, "cp '"+d.trustFile+"' '"+f.dir+"/trust-at-run'")
 	if code := d.run(strings.NewReader("")); code != 0 {
 		t.Fatalf("run() = %d, want 0\n%s", code, out.String())
 	}
@@ -161,11 +163,11 @@ func TestHerdrDriverStartTrustsWorkDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(projectEntry(t, d.trustFile, cwd)["hasTrustDialogAccepted"]); got != "true" {
-		t.Errorf("driver did not trust its cwd %s: hasTrustDialogAccepted = %s", cwd, got)
+	if got := string(projectEntry(t, f.dir+"/trust-at-run", cwd)["hasTrustDialogAccepted"]); got != "true" {
+		t.Errorf("driver did not trust its cwd %s before the terminal: hasTrustDialogAccepted = %s", cwd, got)
 	}
-	if strings.Contains(out.String(), "could not mark") {
-		t.Errorf("trust step reported a failure:\n%s", out.String())
+	if got := payloadsOf(t, out.String(), herdrMarkerErr); len(got) != 0 {
+		t.Errorf("trust step reported a failure: %q", got)
 	}
 }
 

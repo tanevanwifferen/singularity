@@ -171,14 +171,17 @@ func (e *Engine) StartAgent(projectPath string, task string, opts AgentOptions) 
 	if perAgent, ok := backend.(PerAgentBackend); ok {
 		backend = perAgent.NewForAgent(id)
 	}
-	// Some backends run their own internal per-turn wait (herdr's
-	// `--prompt-timeout-ms`) that needs to know about an overall --timeout so
+	// Some backends run their own internal per-turn wait (the herdr
+	// driver's) that needs to know about an overall --timeout so
 	// it isn't shorter — or, just as wrong, longer — than what the operator
 	// actually asked for. See TimeoutAwareBackend.
 	if opts.Timeout > 0 {
 		if timeoutAware, ok := backend.(TimeoutAwareBackend); ok {
 			timeoutAware.SetTurnTimeout(opts.Timeout)
 		}
+	}
+	if labelled, ok := backend.(LabelledBackend); ok && opts.WorkflowID != "" {
+		labelled.SetLabels(map[string]string{"singl.workflow": opts.WorkflowID})
 	}
 	agent := newAgent(id, projectPath, task, opts, backend)
 	agent.soundCfg = e.soundCfg
@@ -487,9 +490,9 @@ func (e *Engine) WaitFor(sessionID string, timeout time.Duration) (AgentState, e
 // `singularity daemon stop` allows the whole process (internal/daemon/cmd.go),
 // so the daemon gets SIGKILLed mid-loop and every agent terminate() had not
 // yet reached never receives so much as a SIGTERM. Its herdr-driver process
-// — and the herdr pane and claude session it owns — is then orphaned and
+// — and the hc terminal and claude session it owns — is then orphaned and
 // keeps running with no supervisor, which is exactly what leaves live
-// processes behind in herdr after the daemon is gone. Running the loop in
+// processes behind in hc after the daemon is gone. Running the loop in
 // parallel bounds the wait by the *slowest single* agent instead, which is
 // what the shutdown budget was actually sized for (see the comment in
 // internal/daemon/cmd.go).

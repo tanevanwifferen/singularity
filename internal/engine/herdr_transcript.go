@@ -11,25 +11,19 @@ import (
 )
 
 // The herdr backend's output comes from claude's own session transcript, not
-// from the pane. claude writes every message of an interactive session to
+// from the terminal. claude writes every message of an interactive session to
 // <config dir>/projects/<encoded cwd>/<session id>.jsonl as it happens, and
 // each record carries the same `type` + `message.content` shape as a
 // stream-json event: assistant text and tool_use blocks, user tool_result
 // blocks. The driver launches claude with a session id it chose itself
-// (`--session-id`), so it knows which file to tail without herdr's help, and
-// forwards each new record to the engine on a __SINGL_JSONL__ marker line,
-// where herdrTranscriptEvents turns it into the same BackendText /
-// BackendToolUse / BackendToolResult events the claude backend produces.
+// (`--session-id`), so it knows which file to tail, and forwards each new
+// conversation record to the engine on a __SINGL_JSONL__ marker line, where
+// herdrTranscriptEvents turns it into the same BackendText / BackendToolUse /
+// BackendToolResult events the claude backend produces.
 //
-// That is what makes the herdr backend's output readable. It used to be
-// built by diffing successive reads of the rendered pane, and a TUI is not a
-// log: claude repaints its whole working block (spinner, elapsed-time
-// counter, the tool call in flight) on every tick, so each poll re-emitted
-// that block as if it were new output, and a redraw that shifted the
-// viewport by more than its height re-emitted the whole screen. The pane is
-// now read only as a fallback, once a turn has settled, when the transcript
-// produced nothing for it (see runTurn) — which happens when transcript
-// saving is off for the claude in the pane.
+// The terminal is not a substitute: `hc read` and `hc events` give rendered
+// TUI text and status changes, with no tool calls or results in them. So the
+// output is never read from the screen.
 
 // herdrMarkerJSONL carries one base64 transcript record.
 const herdrMarkerJSONL = "__SINGL_JSONL__"
@@ -73,8 +67,7 @@ type herdrTranscriptTailer struct {
 	path    string
 	offset  int64
 	partial []byte
-	// records counts the complete records forwarded so far; runTurn uses
-	// the per-turn delta to decide whether the pane fallback is needed.
+	// records counts the complete records read so far.
 	records int
 }
 
@@ -228,4 +221,103 @@ func herdrFlattenContent(raw json.RawMessage) string {
 		}
 	}
 	return strings.Join(texts, "\n")
+}
+
+// herdrRecordInfo is what the driver needs to know about a record as it
+// passes through.
+type herdrRecordInfo struct {
+	forward bool // a conversation record the engine renders
+	reply   bool // claude said something
+	final   bool // claude's turn is over in the transcript
+	reopens bool // more is to come: a prompt, a tool call or its result
+}
+
+// herdrClassifyRecord reads a record's role. A reply that ends a turn is a
+// text block whose stop_reason is not tool_use; claude writes one record per
+// block, and a thinking block carries the same stop_reason ahead of the text,
+// so it does not count. turn_duration is claude's own end-of-turn record.
+func herdrClassifyRecord(record string) herdrRecordInfo {
+	var rec struct {
+		Type        string `json:"type"`
+		Subtype     string `json:"subtype"`
+		IsSidechain bool   `json:"isSidechain"`
+		Message     struct {
+			StopReason string          `json:"stop_reason"`
+			Content    json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(record), &rec); err != nil {
+		// Forwarded so that herdrTranscriptEvents reports it.
+		return herdrRecordInfo{forward: true}
+	}
+	if rec.IsSidechain {
+		return herdrRecordInfo{}
+	}
+	switch rec.Type {
+	case "assistant":
+		info := herdrRecordInfo{forward: true, reply: true}
+		var blocks []struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(rec.Message.Content, &blocks)
+		switch stop := rec.Message.StopReason; {
+		case stop == "tool_use":
+			info.reopens = true
+		case stop != "":
+			for _, b := range blocks {
+				info.final = info.final || b.Type == "text"
+			}
+		}
+		return info
+	case "user":
+		return herdrRecordInfo{forward: true, reopens: true}
+	case "system":
+		return herdrRecordInfo{final: rec.Subtype == "turn_duration"}
+	}
+	return herdrRecordInfo{}
+}
+
+// herdrMaxRecordBytes keeps a marker line, base64 included, under the 1MiB
+// at which the engine stops reading an agent's output (agent_output.go).
+// herdrMaxStringBytes is what a string in an oversized record is cut to.
+const (
+	herdrMaxRecordBytes = 700 * 1024
+	herdrMaxStringBytes = 16 * 1024
+)
+
+// herdrShrinkRecord cuts the long strings (file contents, images) out of a
+// record too large for one line. false: it cannot be made to fit.
+func herdrShrinkRecord(record string) (string, bool) {
+	if len(record) <= herdrMaxRecordBytes {
+		return record, true
+	}
+	var v any
+	dec := json.NewDecoder(strings.NewReader(record))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return "", false
+	}
+	out, err := json.Marshal(herdrCutStrings(v))
+	if err != nil || len(out) > herdrMaxRecordBytes {
+		return "", false
+	}
+	return string(out), true
+}
+
+func herdrCutStrings(v any) any {
+	switch x := v.(type) {
+	case string:
+		if len(x) > herdrMaxStringBytes {
+			return strings.ToValidUTF8(x[:herdrMaxStringBytes], "") + "… [cut by singularity]"
+		}
+	case []any:
+		for i := range x {
+			x[i] = herdrCutStrings(x[i])
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = herdrCutStrings(x[k])
+		}
+	}
+	return v
 }

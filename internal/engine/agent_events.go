@@ -57,8 +57,8 @@ func (a *Agent) handleBackendEvent(ev *BackendEvent) {
 			a.sessionID = ev.SessionID
 			a.mu.Unlock()
 		}
-		if ev.PaneID != "" {
-			a.appendOutput("system", fmt.Sprintf("herdr pane: %s", ev.PaneID))
+		if ev.Terminal != "" {
+			a.appendOutput("system", fmt.Sprintf("hc terminal: %s (attach: hc attach %s)", ev.Terminal, ev.Terminal))
 		}
 
 	case BackendResult:

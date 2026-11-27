@@ -11,17 +11,16 @@ import (
 
 // An interactive claude launched in a directory it has not seen before
 // opens its "Accessing workspace — is this a project you trust?" dialog
-// before it will read a prompt. Nothing on the driver's side ever answers
-// it: herdr reports the agent as blocked, `herdr agent start` returns
-// agent_not_ready, and the first prompt times out with the work untouched.
-// Every worktree a workflow or a flow creates is a directory claude has not
-// seen before, so this is not an edge case but the common one.
+// before it will read a prompt: hc reports it as blocked (permission, "trust
+// this folder"). Every worktree a workflow or a flow creates is a directory
+// claude has not seen before, so this is not an edge case but the common one.
 //
 // claude records the answer in its top-level config file, under
 // projects[<cwd>].hasTrustDialogAccepted, and skips the dialog when that is
-// already true. The driver writes that entry before launching the pane. The
-// claude and pi backends never see the dialog (non-interactive), so this is
-// herdr's alone.
+// already true. The driver writes that entry before starting the terminal,
+// and answers the dialog with key presses if it appears all the same
+// (waitReady). The claude and pi backends never see the dialog
+// (non-interactive), so this is herdr's alone.
 
 // herdrClaudeConfigFile is claude's top-level config file, the one holding
 // the projects map: $CLAUDE_CONFIG_DIR/.claude.json when set, else

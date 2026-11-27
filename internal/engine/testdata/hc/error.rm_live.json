@@ -1,0 +1,1 @@
+{"error":{"code":-32000,"data":{"hint":"kill it first: hc kill t1g","kind":"live"},"message":"t1g is still running"},"id":1,"jsonrpc":"2.0"}

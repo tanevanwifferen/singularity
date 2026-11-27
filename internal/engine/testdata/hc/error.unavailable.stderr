@@ -1,0 +1,1 @@
+{"error":{"hint":"check the core log in the state directory","kind":"unavailable","message":"cannot start core: No such file or directory (os error 2)"}}

@@ -68,6 +68,9 @@ type AIConfig struct {
 	CommitStyle string  `json:"commit_style"` // "conventional", "verbose", "minimal"
 	MaxTokens   int     `json:"max_tokens"`   // max response tokens
 	Temperature float64 `json:"temperature"`  // generation temperature
+	// HerdrBinary is the herdr backend's herdr core binary (a path, or a
+	// name on PATH). Empty: `hc`, then `herdr-core`, from PATH.
+	HerdrBinary string `json:"herdr_binary,omitempty"`
 }
 
 // Profile holds a named configuration profile
@@ -307,6 +310,9 @@ func (c *Config) Merge(overrides *Config) {
 	}
 	if overrides.AI.Model != "" {
 		c.AI.Model = overrides.AI.Model
+	}
+	if overrides.AI.HerdrBinary != "" {
+		c.AI.HerdrBinary = overrides.AI.HerdrBinary
 	}
 }
 

@@ -172,7 +172,7 @@ func Run(opts RunOptions) error {
 	engine.SetModels(config.LoadDefaultModelsConfig())
 
 	var jiraCfg config.JiraConfig
-	herdrChecked := false
+	herdrChecked, herdrReady := false, false
 	if cfg, lerr := config.LoadDefaultConfig(); lerr == nil && cfg != nil {
 		jiraCfg = cfg.Jira
 		// Apply backend from AI provider config ("claude", "pi" or "herdr").
@@ -189,14 +189,15 @@ func Run(opts RunOptions) error {
 					"for that path", cfg.AI.Provider, err)
 			}
 			// Same reasoning for the backend's external prerequisites (the
-			// herdr backend needs the herdr CLI and a running herdr server):
-			// without this the first spawn is the first hint, and it fails
-			// with a raw JSON error from a herdr subcommand.
+			// herdr backend needs herdr core, its server and claude):
+			// without this the first spawn is the first hint.
 			if pre, ok := b.(engine.PreflightChecker); ok {
-				if err := pre.Preflight(); err != nil {
+				err := pre.Preflight()
+				if err != nil {
 					log.Printf("WARNING: agent backend %q is not ready: %v — agents will fail to start",
 						cfg.AI.Provider, err)
 				}
+				herdrReady = cfg.AI.Provider == "herdr" && err == nil
 			}
 			herdrChecked = cfg.AI.Provider == "herdr"
 		}
@@ -207,11 +208,17 @@ func Run(opts RunOptions) error {
 	// exists for. Check it here too, unless the block above already did.
 	if !herdrChecked {
 		if pre, ok := engine.NewHerdrBackend().(engine.PreflightChecker); ok {
-			if err := pre.Preflight(); err != nil {
+			err := pre.Preflight()
+			if err != nil {
 				log.Printf("WARNING: herdr backend is not ready (only matters if an agent is spawned "+
 					"with --backend herdr): %v", err)
 			}
+			herdrReady = err == nil
 		}
+	}
+	// Terminals a previous daemon's drivers left behind still run claude.
+	if herdrReady {
+		go reapHerdrOrphans()
 	}
 
 	// Install the same backend for one-shot prompt calls (commit messages, MR
@@ -359,4 +366,18 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// reapHerdrOrphans removes the hc terminals singularity created whose driver
+// is gone, and no others (engine.ReapHerdrOrphans).
+func reapHerdrOrphans() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	n, err := engine.ReapHerdrOrphans(ctx)
+	if n > 0 {
+		log.Printf("herdr: reaped %d orphaned hc terminal(s)", n)
+	}
+	if err != nil {
+		log.Printf("WARNING: herdr: reaping orphaned hc terminals: %v", err)
+	}
 }

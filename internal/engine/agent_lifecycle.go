@@ -407,9 +407,8 @@ func (a *Agent) terminationGrace() time.Duration {
 // itself before SIGKILL follows; done is closed by waitForExit once the
 // process is reaped, so a process that exits early costs no waiting. This is
 // what lets a backend release resources it does not itself own — the herdr
-// driver closes its herdr workspace here, and without it the pane and the
-// claude session inside it survive the agent indefinitely (see
-// GracefulBackend).
+// driver ends its hc terminal here, and without it the claude session inside
+// it survives the agent indefinitely (see GracefulBackend).
 //
 // The returned error is from the signal that was actually needed; a clean
 // exit within the grace period returns nil.
@@ -446,8 +445,8 @@ func terminateProcess(proc *os.Process, done <-chan struct{}, grace time.Duratio
 // Backends that implement GracefulBackend get SIGTERM and a grace period
 // before SIGKILL (see terminateProcess). That is also why cleanupWorktree
 // below is safe to run right after: the subprocess has had its chance to stop
-// whatever it started elsewhere — the herdr backend's pane, and the claude
-// process inside it whose cwd is the worktree about to be removed.
+// whatever it started elsewhere — the herdr backend's hc terminal, and the
+// claude process inside it whose cwd is the worktree about to be removed.
 func (a *Agent) kill(preserveWorktree bool) error {
 	a.mu.Lock()
 

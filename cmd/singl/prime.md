@@ -541,44 +541,78 @@ singl --json mr create --repo <worktree> --source feature/x --target main --titl
 
 `commit suggest` and `mr title/create` generate text with a cheap one-shot prompt on
 the provider from `ai.provider` (claude, pi or herdr); all fall back to heuristics if
-it fails. Under herdr that one-shot goes through pi (`pi --print` on pi's classifier
-model), never through `claude --print`, which is refused on the Max-plan auth the
-herdr backend exists for. The same holds for the unattended session behind automatic
-rebase-conflict resolution: under herdr it runs on pi.
+it fails. Under herdr, that one-shot and the smart-router classifier run in a
+throwaway interactive claude in an hc terminal (`singularity herdr-oneshot`), never
+through `claude --print`, which is refused on the Max-plan auth the herdr backend
+exists for (`hc exec` has no terminal, so for claude it is print mode too). Each call
+starts a whole claude, so it takes seconds, and a call with a short time limit can
+fail on a slow start and use the heuristic. Only the unattended session behind
+automatic rebase-conflict resolution runs on **pi** under herdr, so pi must be
+installed and configured for that path. Reason: at its time limit the daemon
+SIGKILLs the session process and runs `git rebase --abort`; an hc terminal belongs
+to the hc server, so its claude would survive and go on editing the worktree. pi's
+print mode dies with its process.
 
 `ai.provider: herdr` also becomes the daemon's default agent backend
-(internal/daemon/cmd.go via `BackendByName`). What you trade for being able to run
-agents on Max-plan auth at all:
+(internal/daemon/cmd.go via `BackendByName`). It runs interactive claude in a
+**herdr core** terminal (`hc`, "terminals that stay alive"; not the older `herdr`
+multiplexer, which singularity no longer uses). What to know:
 
-- the unattended paths run on pi, not on herdr: the automatic rebase-conflict
-  resolution (internal/engine/worktree.go) and the one-shot prompts above need a
-  single exec with no TUI, which herdr cannot give, so they delegate to the pi
-  backend. pi must be installed and configured alongside herdr.
-- output comes from claude's own session transcript, not from the pane. The driver
-  launches claude with a `--session-id` it chose and tails
+- **requirements.** On the daemon's PATH: `claude`, and herdr core as `hc`, else
+  `herdr-core`; override with `"ai": {"herdr_binary": "/path/to/hc"}` in
+  `~/.config/singularity/config.json`. hc starts its server by itself when none runs
+  (so the daemon's startup check may start it). The daemon logs a startup warning when
+  the backend is not ready (also when the default provider is claude or pi, for
+  `--backend herdr`). An agent spawned then goes to `error` with the reason in its
+  output. For the server the message names the fix: `hc server start` when it cannot
+  be reached or started, `hc update` on a protocol generation mismatch.
+- **finding terminals.** The agent output shows `hc terminal: t14 (attach: hc attach
+  t14)`. Terminals are named `singl-<agent id>` and labelled `singl=1`,
+  `singl.agent`, `singl.workdir`, `singl.host`, `singl.driver` (owning process),
+  `singl.workflow` when the agent has a workflow, and `where=singl <agent> · <dir>`
+  (the column `hc ls` shows). `hc ls --label singl=1` lists them.
+- **lifetime.** The terminal is killed and removed when the agent's process ends: on
+  `agents remove`, terminate, timeout, daemon stop, a failed start, or claude exiting
+  or the terminal being killed by hand (the agent then goes to `error`; noticed within
+  about 5s). Terminals left by a SIGKILLed driver are reaped at daemon start and before
+  each herdr spawn. Only terminals on this machine with `singl=1` whose
+  `singl.driver` process is gone are touched, never any other.
+- **output** comes from claude's own session transcript, not from the terminal. The
+  driver launches claude with a `--session-id` it chose and tails
   `~/.claude/projects/*/<session>.jsonl` while the turn runs, so `agents output`
   carries the same `text`/`tool_use`/`tool_result` entries the claude backend
-  produces, live (every ~500ms). The agent record's session id is that claude
-  session, so `claude --resume <id>` reopens it by hand. Only when a turn produced no
-  transcript record at all (transcript saving off in that claude) does the driver
-  fall back to reading the pane's scrollback once the turn has settled — rendered
-  TUI text, tool calls included as claude drew them.
-- the driver blanks claude's own child-session variables (`CLAUDE_CODE_CHILD_SESSION`,
-  `CLAUDECODE`, …) in the pane. A herdr server started from inside a claude session
-  passes them to every pane, and a claude that inherits them turns transcript saving
-  off — which would force the fallback above on every turn.
-- a follow-up sent while a turn is in flight is queued, not delivered live: it lands
-  on the pane only once the current turn settles, even though the UI shows it as
-  accepted immediately. Queued means queued for a follow-up of any size — the driver
-  drains its stdin continuously, so submitting one does not block on the running
-  turn. herdr has a steer path (`agent send-keys` / `pane send-text`) this backend
-  does not use for that yet.
-- the per-turn wait (`herdr agent prompt --wait`) is sized to the agent's own
-  `--timeout` when one is set, else defaults to 30 minutes.
-- it needs a running herdr server (`herdr status`). The daemon logs a startup warning
-  for both of these when `ai.provider: herdr` is set, or when an agent is spawned with
-  `--backend herdr` while a different provider is the default, so you find out then
-  rather than on your first spawn.
+  produces, live (every ~500ms; strings in a record over 700KB are cut). The agent
+  record's session id is that claude session, so `claude --resume <id>` reopens it by
+  hand. There is no screen fallback: a turn with no reply in the transcript shows an
+  error entry that names `hc read <t> --lines 200`.
+- **environment.** claude gets the hc server's environment, not the daemon's. The
+  daemon's `PATH` and `CLAUDE_CONFIG_DIR` are passed on; claude's child-session
+  variables (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, …) are blanked, because a
+  claude that inherits them stops saving the transcript. `MCP_TOOL_TIMEOUT` is set so
+  that claude never gives up on an `ask_questions` call. Other daemon variables do
+  not reach claude.
+- **trust dialog.** The driver marks the work dir trusted in claude's config before
+  the start, and answers the dialog itself if it still appears. Any other blocked
+  state at startup fails the spawn.
+- **follow-ups steer.** `agents input` during a running turn types the message into
+  that turn at once (hc waits about 3s of quiet, longer while a person who attached
+  has an unfinished draft); claude takes it at its next step. A message that arrives
+  when claude is not working (before the turn started or as it ended) is not typed
+  then; it runs as the next prompt. Either way the turn reports **one** result,
+  covering every follow-up that arrived before it. A follow-up after the result
+  starts a new turn. If hc gives no answer for a follow-up, an error entry says so and
+  it is not sent again.
+- **turn limit** is the agent's `--timeout`, else 30 minutes, per prompt. At the
+  limit the driver interrupts claude (esc) and the turn fails. Time spent waiting
+  for answers to `ask_questions` does not count. (`--timeout` also stays the limit
+  for the whole agent, as on every backend.)
+- **blocked.** A claude that stops at a permission prompt or a dialog of its own ends
+  the turn as `error` (not so for `ask_questions`, see step 3, which waits; claude's
+  own `AskUserQuestion` is switched off for it); the message names `hc attach <t>`. The terminal stays while the
+  agent's process does, but an `error` agent takes no more `agents input`: use
+  `agents resume` for a new agent.
+- `--max-turns` has no effect (a warning says so): interactive claude has no turn cap.
+
 `commit suggest`/`generate` use the staged diff and fall back to the unstaged
 diff when nothing is staged, so they only fail when the working tree is fully
 clean.
@@ -758,6 +792,11 @@ unfinished, else `success`; skipped jobs are ignored unless all were skipped (`s
   `--review-prompt` if you see a flow burning rounds on style; the cap itself is
   yours to raise with `flow continue` when the findings say the work is
   converging, which is a judgement no daemon-side rule makes for you.
+- **herdr agents run on this machine only.** `hc --on <machine>` is not wired up.
+  The driver's run request has a field for it, but output would also need the remote
+  transcript, and the reaper skips other machines' terminals.
+- **herdr terminals have no flow id label.** An agent knows its workflow
+  (`singl.workflow`), not the flow or queue task that spawned it.
 - **A flow step that asks a question just waits.** Its task turns
   `waiting_human` and the flow stays where it is until the question is answered
   (`questions list`, or `queue wait --queue flow-<id>`, which returns early for

@@ -1,0 +1,1 @@
+{"error":{"code":-32000,"data":{"hint":"typing would answer its dialog; read its screen first (hc read t1k), or --force","kind":"blocked"},"message":"t1k is blocked (permission)"},"id":1,"jsonrpc":"2.0"}
