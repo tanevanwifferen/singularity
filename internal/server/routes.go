@@ -230,6 +230,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/beads/list", wrap(s.handleBeadsList))
 	mux.HandleFunc("/api/beads/ready", wrap(s.handleBeadsReady))
 	mux.HandleFunc("/api/beads/show", wrap(s.handleBeadsShow))
+	mux.HandleFunc("/api/beads/graph", wrap(s.handleBeadsGraph))
 	mux.HandleFunc("/api/beads/create", wrap(s.handleBeadsCreate))
 	mux.HandleFunc("/api/beads/update", wrap(s.handleBeadsUpdate))
 	mux.HandleFunc("/api/beads/close", wrap(s.handleBeadsClose))

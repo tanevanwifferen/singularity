@@ -130,6 +130,16 @@ func (s *Server) handleBeadsShow(w http.ResponseWriter, r *http.Request) {
 	s.beadsReply(w, res, err)
 }
 
+// handleBeadsGraph handles POST /api/beads/graph.
+func (s *Server) handleBeadsGraph(w http.ResponseWriter, r *http.Request) {
+	var req api.BeadsGraphRequest
+	if !s.beadsPost(w, r, &req, &req.BeadsTarget) || !s.requireBeadIDs(w, req.ID) {
+		return
+	}
+	res, err := s.Services.Beads.Graph(r.Context(), req.BeadsTarget, req.ID, req.Options)
+	s.beadsReply(w, res, err)
+}
+
 // handleBeadsCreate handles POST /api/beads/create.
 func (s *Server) handleBeadsCreate(w http.ResponseWriter, r *http.Request) {
 	var req api.BeadsCreateRequest

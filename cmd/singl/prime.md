@@ -424,6 +424,7 @@ singl --json beads status  --project proj-x                  # state, bd/bv vers
 singl --json beads list    --project proj-x [--status open] [--priority 1] [--label a,b] [--assignee u] [--limit 0]
 singl --json beads ready   --project proj-x
 singl --json beads show    --project proj-x --id x-a1b       # with dependencies and comments
+singl --json beads graph   --project proj-x --id x-e1        # a bead and everything it needs, in layers [--all-states] [--depth N]
 singl --json beads create  --project proj-x --title T [--description D] [--type bug] [--priority 1] [--labels a,b] [--deps id,type:id]
 singl --json beads update  --project proj-x --id x-a1b [--status S] [--priority P] [--assignee A] [--title T] [--description D]
 singl --json beads close   --project proj-x --id x-a1b --reason R [--force]
@@ -431,6 +432,41 @@ singl --json beads comment --project proj-x --id x-a1b --body B
 singl --json beads dep add    --project proj-x --id x-a1b --on x-c2d [--type blocks]
 singl --json beads dep remove --project proj-x --id x-a1b --on x-c2d
 ```
+
+**Read the graph before you split a feature.** `beads graph` is read-only. Its
+scope is the target plus every bead the target needs, directly or
+transitively: `blocks` / `conditional-blocks` / `waits-for` dependencies, and
+the children of a parent (a child target does not pull in its parent). Layer 0
+waits for nothing unfinished, layer N for something in layer N−1. Each bead has
+a `state`: `ready`, `waiting`, `needs_decision` (an open `decision` bead: ask
+the owner, never decide or implement it), `blocked_by_run` (`held_by.run` holds
+it, or with `held_by.bead` a bead it needs), `held` (`in_progress` for
+`held_by.actor`; `singularity` there means a flow or task is on it, or one
+ended without closing it) or `closed` (hidden without `--all-states`; `counts`
+covers the whole scope). Read `overlaps` and `warnings` too: a `ready` bead
+with `parent_blocked`, `status_not_open`, `waits_for_gate`, `deferred_until`
+or `gate_open` is not work to start as it is (`bd ready` does not offer it, or
+it is a gate and no work). A `depth_limit` warning means `--depth` hid beads. A
+dependency cycle exits `1` and names the cycle.
+
+On `waits-for` the graph is stricter than bd. For the graph, X that
+`waits-for` Y needs Y itself closed (and with it Y's children). bd waits only
+for Y's children: all of them, or one with the `any-children` gate, and not at
+all when Y has none. So `bd ready` may offer a bead that the graph calls
+`waiting`, and a cycle through `waits-for` that the graph refuses need not be a
+deadlock in bd. Keep the graph's order; if the cycle is wrong, report it to the
+owner or fix the edge.
+
+You can use the graph now with plain `flow start --bead`: take the lowest
+layer's `ready` beads, run one flow per bead on your workflow's worktree, one
+at a time, and run `beads graph` again after each. A bead closes only after its
+flow's commit step, which `flow wait` does not wait for, so wait for the commit
+task and see the bead `closed` before you start a dependent. Check that
+yourself: `flow start --bead` refuses a bead only while it is closed, while its
+own `blocks` / `conditional-blocks` dependency is open, or when another actor
+holds it. It does not look at `waits-for`, children, parents or `defer_until`.
+The bead of a bare epic has no work of its own: close it yourself once all it
+needs is closed.
 
 Every answer says what it resolved: JSON carries `project` (handle, empty for
 a repo outside any project), `beads_dir` (absolute) and `resolved_from`

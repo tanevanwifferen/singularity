@@ -951,3 +951,138 @@ place for the decision text.
 parent-child|discovered-from|until|caused-by|validates|relates-to|supersedes`.
 The default is `blocks`, "which excludes the dependent from bd ready".
 `bd create --waits-for` adds a `waits-for` edge.
+
+## Implementation notes
+
+Added during implementation. The sections above are as approved. Where they
+differ from this section, this section says what the code does.
+
+### M1: `singl beads graph`
+
+Code: `internal/beads/graph.go` (scope, cycle), `graph_state.go` (states,
+layers, warnings), `graph_holds.go` (what `bd ready` holds against a `ready`
+bead), `internal/service/local/beads_graph.go`,
+`cmd/singl/cmd_beads_graph.go`. bd behaviour below is from bd 1.3.4.
+
+**Where the plan and real bd, or the plan and itself, differ**
+
+1. **The §3.1 example omits `px-a4`.** By §2.2 it is in scope, and §3.2 and
+   §7.3 treat it so. The graph lists it. The same graph therefore has 10 beads,
+   four in L0, and counts `ready 2, waiting 5, needs_decision 1,
+   blocked_by_run 2`. (The example's counts add up to 8, not 9.)
+2. **`blocked_by_run` has two forms**, to match both §2.4 and the example. A
+   bead that a run holds has `held_by {"run"}`. A bead that *directly* needs
+   such a bead has `held_by {"run","bead"}`. It does not spread further: the
+   next bead up is `waiting`. With several held needs, `held_by` names the
+   first by ID.
+3. **`bd list --all --json --limit 0` is not every issue** (against §2.2 and
+   A.3). It hides gates, so a `bd gate create --blocks` blocker would be a
+   dangling edge. The daemon adds `--include-gates --include-infra
+   --include-templates --include-ephemeral`.
+4. **Cycles are real.** bd refuses a `blocks` cycle, but accepts a loop closed
+   by `waits-for`, and one through a parent (epic → child → X → epic).
+   `bd dep cycles` reports neither. The error code is `CONFLICT` (§3.9 names
+   none), exit `1`. As §2.2 says, any cycle in the scope is an error, also one
+   with a closed bead in it. The daemon walks from the target and names the
+   first cycle that it finds.
+5. **A block on a parent passes down in bd.** `bd ready` leaves out all
+   descendants of a parent that has an open `blocks` or `conditional-blocks`
+   dependency, or a `waits-for` whose gate is closed (note 18). Nothing passes
+   through a closed parent. §2.2 does not follow child → parent, so the graph
+   can call such a child `ready`. The states follow the plan; the warning
+   `parent_blocked` says so. `flow start --bead` accepts such a child today.
+6. **parent-child is followed down from a parent of any type**, not only an
+   epic. bd refuses to close any parent with open children.
+
+**States and overlaps without a run record**
+
+7. The states are `closed`, `needs_decision` (any decision bead that is not
+   closed, whoever has it), `blocked_by_run`, `held`, `waiting` and `ready`.
+   They are tested in this order: closed, decision, the bead's own holder, a
+   held need, an unfinished need.
+8. **`held` includes the actor `singularity`.** An `in_progress` bead of
+   `singularity` with no live `singl.run` is a plain `flow start --bead` or
+   `queue add --bead`, running or ended without a close. §2.4 has no row for
+   it, and `ready` would invite a second flow on it. `in_progress` with no
+   assignee is not held.
+9. **There are no "active runs" to compare with** (§3.1). A run holds a bead
+   when the bead is `in_progress`, its assignee is `singularity` or empty, it
+   has `singl.run`, and `singl.state` is not `abandoned` or `landed`. An
+   overlap's `branch` and `state` are `singl.branch` and `singl.state` as
+   written. The example shows `in_flow`, but §2.7 only defines `queued` as a
+   written value; M2 and M3 must decide what they write. `run` is always null.
+10. `counts` covers the whole scope. It has `held` only when it is not 0.
+
+**What the plan left open**
+
+11. **`--depth N`** (named, not defined): show only beads at most N edges from
+    the target; `0`, the default, shows all. It cuts the view only. States,
+    layer numbers, counts, overlaps and the cycle check use the whole scope.
+    The warning `depth_limit` says how many it hid.
+12. **Hidden beads** (closed without `--all-states`, or too deep) are also left
+    out of `needs`, `needed_by`, `edges` and `layers`, so the answer has no
+    dangling IDs. Layers count unfinished needs only. A closed bead is in L0.
+    A layer with nothing shown stays as an empty array, so that `layer` stays
+    its index; empty layers at the end are dropped. A hidden target leaves
+    the tree's header without a title.
+13. **Warning codes.** Besides `decision_open`: `external_dependency` and
+    `missing_dependency` (an ID that is not in this workspace, another repo's
+    workspace included; not followed, and it does not make a bead wait),
+    `depth_limit`, and these on a `ready` bead: `parent_blocked` (note 5),
+    `waits_for_gate` (note 18), `deferred_until` (note 19), `status_not_open`
+    (`deferred`, `blocked`, a custom status, or `in_progress` with no
+    assignee) and `gate_open` (the bead is a bd gate; only decision beads are
+    `needs_decision`, open question 8).
+14. **cwd.** §3 says the commands "never resolve from the cwd, the same rule
+    the beads verbs have". The beads verbs do have a cwd fallback for humans,
+    with a warning when stdout is not a terminal (prime.md). `graph` does the
+    same as they do. prime.md tells orchestrators to always pass `--project`.
+15. **JSON.** `via` is `child` when any scope bead has the bead as a child,
+    even if a dependency edge also reaches it. A bare repository adds `repo`
+    next to an empty `project`, as other beads answers do. `beads` is ordered
+    by layer, then ID; IDs compare their dotted parts as numbers (`.2` before
+    `.10`).
+16. **The tree** is printed as it is, also on a terminal, because a markdown
+    renderer would break its columns. Needs are in ID order. `children` stands
+    for the unfinished children that nobody holds. `(outside the epic)` marks
+    a `via: dependency` bead of an epic target that has no other state note;
+    the children of an outside epic are not marked.
+17. Issue listings and `beads show --json` now carry bd's `metadata`.
+
+**Where bd 1.3.4 decides "ready" differently**
+
+18. **`waits-for` does not wait for the bead it names** (against §2.2 and
+    §2.4, which read "Y is needed"). In bd, X `waits-for` Y is a gate on Y's
+    direct *children*, whatever the status of Y. The default gate,
+    `all-children`, is closed while a child is not closed. `any-children`
+    (in the edge's `metadata`, a string of JSON) is closed while there are
+    children and none is closed. With no children the gate is open. A closed
+    gate blocks X and, as in note 5, all its descendants. M1 keeps the plan's
+    reading for states, layers and cycles: X is `waiting` until Y is closed.
+    The results:
+    - `bd ready` can offer a bead that the graph calls `waiting` (Y is open,
+      with no children or with all of them closed).
+    - A loop closed by `waits-for`, which the graph refuses (note 4), is not
+      always a deadlock in bd: with no children behind the edge, bd offers
+      the waiter.
+    - The other direction would be unsafe, so it has a warning. When Y is
+      closed and a child of Y is not, X can be `ready` in the graph while bd
+      holds it: `waits_for_gate`. For a parent of X it is `parent_blocked`.
+    prime.md tells the orchestrator. M3's readiness rule for `feature flow`
+    must choose between the two readings again.
+19. **`defer_until` hides work too** (the plan does not name it). While it is
+    in the future, `bd ready` leaves out the bead, also when its status is
+    `open` again, and its direct children, also when that parent is closed.
+    It does not reach grandchildren. The warning is `deferred_until`.
+20. **The warnings are a copy of bd's rules, not all of `bd ready`.** bd also
+    leaves out some of its own kinds of record (seen: wisps, and the types
+    `message`, `molecule` and `gate`). Only `gate` has a warning. A test
+    against real bd (`cmd/singl/cmd_beads_graph_ready_test.go`, about one
+    minute, skipped with `-short` or without bd) checks that a `ready` bead
+    has a hold warning exactly when `bd ready` does not offer it, for the
+    blocking, gate, status and defer cases of notes 5, 13, 18 and 19. Run it
+    after a bd upgrade. M2 and M3 must not treat the graph's `ready` as bd's.
+21. **`flow start --bead` checks less than the graph.** It refuses a closed
+    bead, a bead with its own open `blocks` or `conditional-blocks`
+    dependency, and bd refuses a claim when another actor holds the bead.
+    Nothing else is checked.

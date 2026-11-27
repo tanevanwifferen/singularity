@@ -53,6 +53,8 @@ Verbs:
   list     [--status S] [--priority P] [--label L ...] [--assignee A] [--limit N]
   ready    [--label L ...] [--assignee A] [--limit N]    issues with no open blocker
   show     --id <id>                                     one issue with dependencies and comments
+  graph    --id <id> [--all-states] [--depth N]          the bead and everything it needs, in layers
+                                                         (read-only)
   create   --title T [--description D] [--type bug|feature|task|epic|chore] [--priority 0-4]
            [--labels a,b] [--deps id,type:id] [--repo-name R]
   update   --id <id> [--status S] [--priority P] [--assignee A] [--title T] [--description D]

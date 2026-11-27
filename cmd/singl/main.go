@@ -135,7 +135,7 @@ Commands:
   project    list | status | load | info | refresh | branch-check | context | workflows
   forge      info | auth | provider
   jira       search | get | mine | create | update | comment | link | ai
-  beads      list | ready | show | create | update | close | comment | dep | status | install | init   (pass --project)
+  beads      list | ready | show | graph | create | update | close | comment | dep | status | install | init   (pass --project)
 `)
 }
 

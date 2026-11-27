@@ -103,3 +103,24 @@ func TestBeadsHandlersRejectBadRequests(t *testing.T) {
 		}
 	}
 }
+
+// The codes of the graph verb's own errors (plan section 3.9): an unknown
+// bead, and a cycle.
+func TestBeadsGraphErrorCodesOnTheWire(t *testing.T) {
+	for sentinel, want := range map[error]struct {
+		code   string
+		status int
+	}{
+		service.ErrConflict: {api.ErrCodeConflict, http.StatusConflict},
+		service.ErrNotFound: {api.ErrCodeNotFound, http.StatusNotFound},
+	} {
+		stub := fake.NewBeadsStub()
+		stub.GraphFn = func(context.Context, service.BeadsTarget, string, service.BeadsGraphOptions) (*service.BeadsGraph, error) {
+			return nil, fmt.Errorf("graph of t-1: %w", sentinel)
+		}
+		rec, resp := beadsRequest(t, stub, http.MethodPost, "/api/beads/graph", `{"project":"proj-x","id":"t-1"}`)
+		if rec.Code != want.status || resp.Code != want.code {
+			t.Errorf("%v: status=%d code=%s, want %d %s", sentinel, rec.Code, resp.Code, want.status, want.code)
+		}
+	}
+}

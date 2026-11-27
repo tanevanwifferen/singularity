@@ -53,10 +53,12 @@ type Issue struct {
 	UpdatedAt          *time.Time   `json:"updated_at,omitempty"`
 	StartedAt          *time.Time   `json:"started_at,omitempty"`
 	ClosedAt           *time.Time   `json:"closed_at,omitempty"`
+	DeferUntil         *time.Time   `json:"defer_until,omitempty"`
 	CloseReason        string       `json:"close_reason,omitempty"`
 	DependencyCount    int          `json:"dependency_count,omitempty"`
 	DependentCount     int          `json:"dependent_count,omitempty"`
 	CommentCount       int          `json:"comment_count,omitempty"`
+	Metadata           Metadata     `json:"metadata,omitempty"`
 
 	// Repo is singularity's addition, not bd's: the project repo an issue
 	// came from when several per-repo workspaces contribute to one list.
@@ -72,6 +74,8 @@ type Dependency struct {
 	IssueID     string `json:"issue_id,omitempty"`
 	DependsOnID string `json:"depends_on_id,omitempty"`
 	Type        string `json:"type,omitempty"`
+	// Metadata is the edge's own, in the first shape only.
+	Metadata EdgeMetadata `json:"metadata,omitempty"`
 
 	ID             string `json:"id,omitempty"`
 	Title          string `json:"title,omitempty"`

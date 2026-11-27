@@ -44,6 +44,10 @@ func (s *remoteBeadsService) Show(ctx context.Context, t service.BeadsTarget, id
 	return s.c.BeadsShow(ctx, api.BeadsIssueRequest{BeadsTarget: t, ID: id})
 }
 
+func (s *remoteBeadsService) Graph(ctx context.Context, t service.BeadsTarget, id string, opts service.BeadsGraphOptions) (*service.BeadsGraph, error) {
+	return s.c.BeadsGraph(ctx, api.BeadsGraphRequest{BeadsTarget: t, ID: id, Options: opts})
+}
+
 func (s *remoteBeadsService) Create(ctx context.Context, t service.BeadsTarget, spec service.BeadsCreateSpec, repoName string) (*service.BeadsResult, error) {
 	return s.c.BeadsCreate(ctx, api.BeadsCreateRequest{BeadsTarget: t, Spec: spec, RepoName: repoName})
 }

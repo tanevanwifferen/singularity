@@ -3,7 +3,7 @@ package main
 // The `beads` noun: the beads issue tracker of a project, through the
 // daemon. Dispatch, the read verbs and the renderers are here; the writes
 // are in cmd_beads_write.go, status/install/init in cmd_beads_setup.go and
-// target resolution in cmd_beads_target.go.
+// target resolution in cmd_beads_target.go. graph is in cmd_beads_graph.go.
 
 import (
 	"context"
@@ -24,6 +24,8 @@ func cmdBeads(ctx context.Context, verb string, args []string) int {
 		return runBeadsList(ctx, "beads-ready", args, true)
 	case "show":
 		return runBeadsShow(ctx, args)
+	case "graph":
+		return runBeadsGraph(ctx, args)
 	case "create":
 		return runBeadsCreate(ctx, args)
 	case "update":
