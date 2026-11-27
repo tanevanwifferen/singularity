@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -89,12 +90,17 @@ func aggregateQueueInfo(infos []api.QueueInfo) api.QueueInfo {
 // exit-code contract it advertises can be asserted directly against
 // queueWaitOutcome.exitCode.
 const queueWaitUsage = `Usage: singl queue wait [--queue <id>] [--timeout SECS] [--interval SECS]
+       singl queue wait --id <task-id> [--timeout SECS] [--interval SECS]
 
-Blocks until the queue drains, polling the daemon (no streaming). Returns
-early when a task is waiting_human: its agent asked a question and nothing
-moves until it is answered (singl questions list / answer).
+With --id it waits for that one task instead, and the exit code is 0 only when
+the task is done: a failed, cancelled or skipped task, a task that is
+waiting_human (returned early) and an expired --timeout all exit 1.
 
-Exit codes:
+Without --id it blocks until the queue drains, polling the daemon (no
+streaming). Returns early when a task is waiting_human: its agent asked a
+question and nothing moves until it is answered (singl questions list / answer).
+
+Exit codes without --id:
   0  the queue drained and every task is done
   0  a task is waiting_human; the output names it and its question
   1  the queue drained but at least one task failed or was cancelled
@@ -106,6 +112,7 @@ Flags:
 func runQueueWait(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("queue-wait", flag.ContinueOnError)
 	queueID := fs.String("queue", "", "queue to wait for (default: every queue)")
+	taskID := fs.String("id", "", "wait for this one task instead of a queue (not with --queue)")
 	timeout := fs.Int("timeout", 0, "give up after N seconds, exit 1 (0 = wait forever)")
 	interval := fs.Int("interval", 5, "poll interval in seconds")
 	fs.Usage = func() {
@@ -118,6 +125,13 @@ func runQueueWait(ctx context.Context, args []string) int {
 	if code := validateWaitFlags(*timeout, *interval); code != 0 {
 		return code
 	}
+	// Asked by "was --id typed", not by its value: an empty --id "$TASK"
+	// must not silently turn into a wait for every queue.
+	byTask := slices.Contains(typedFlagsOtherThan(fs), "id")
+	if byTask && (*taskID == "" || *queueID != "") {
+		fmt.Fprintln(os.Stderr, "error: --id needs a task ID and cannot be combined with --queue")
+		return 2
+	}
 	c, err := newClient()
 	if err != nil {
 		return die(err)
@@ -126,30 +140,56 @@ func runQueueWait(ctx context.Context, args []string) int {
 	defer stop()
 
 	start := time.Now()
+	every, limit := time.Duration(*interval)*time.Second, time.Duration(*timeout)*time.Second
+	if byTask {
+		return pollUntilSettled(ctx, every, limit, func(timedOut bool) (int, bool) {
+			task, err := pollTask(ctx, c, *taskID)
+			if err != nil {
+				return die(err), true
+			}
+			outcome := decideTaskWait(*task, timedOut)
+			if outcome == queueWaitPending {
+				return 0, false
+			}
+			return reportTaskWait(*task, outcome, time.Since(start)), true
+		})
+	}
+	return pollUntilSettled(ctx, every, limit, func(timedOut bool) (int, bool) {
+		info, err := pollQueueInfo(ctx, c, *queueID)
+		if err != nil {
+			return die(err), true
+		}
+		outcome := decideQueueWait(*info, timedOut)
+		if outcome == queueWaitPending {
+			return 0, false
+		}
+		return reportQueueWait(ctx, c, *queueID, *info, outcome, time.Since(start)), true
+	})
+}
+
+// pollUntilSettled calls poll every interval until it reports done, and
+// returns its exit code. Once timeout (0 = none) has passed, poll is told so
+// and must settle.
+func pollUntilSettled(ctx context.Context, interval, timeout time.Duration, poll func(timedOut bool) (code int, done bool)) int {
 	var deadline <-chan time.Time
-	if *timeout > 0 {
-		t := time.NewTimer(time.Duration(*timeout) * time.Second)
+	if timeout > 0 {
+		t := time.NewTimer(timeout)
 		defer t.Stop()
 		deadline = t.C
 	}
 	timedOut := false
 	for {
-		info, err := pollQueueInfo(ctx, c, *queueID)
-		if err != nil {
-			return die(err)
-		}
-		outcome := decideQueueWait(*info, timedOut)
-		if outcome != queueWaitPending {
-			return reportQueueWait(ctx, c, *queueID, *info, outcome, time.Since(start))
+		if code, done := poll(timedOut); done {
+			return code
 		}
 		select {
 		case <-ctx.Done():
 			return die(ctx.Err())
 		case <-deadline:
 			// Re-poll once with the flag set so the report carries the
-			// tallies as of the timeout rather than the previous tick's.
+			// state as of the timeout rather than the previous tick's.
 			timedOut = true
-		case <-time.After(time.Duration(*interval) * time.Second):
+		case <-time.After(interval):
 		}
 	}
 }

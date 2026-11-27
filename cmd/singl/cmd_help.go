@@ -131,6 +131,10 @@ Verbs:
   wait      [--queue <id>] [--timeout SECS] [--interval SECS]
                                                        block until the queue drains
                                                        (exit 0 done, 1 failed/timeout)
+  wait      --id <task-id> [--timeout SECS] [--interval SECS]
+                                                       block until that one task settles
+                                                       (exit 0 only when it is done; 1 failed,
+                                                       cancelled, skipped, waiting_human or timeout)
   cancel    --id <task-id> | --queue <id>              stop one task, or a whole queue
   retry     --id <task-id>                             requeue a failed/cancelled/skipped/done task
                                                        (a done task's dependents that already ran

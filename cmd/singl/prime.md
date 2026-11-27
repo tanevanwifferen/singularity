@@ -460,6 +460,7 @@ polling the daemon (no streaming) and fully supports `--json`:
 
 ```
 singl --json queue wait   --queue feature-x --timeout 3600 --interval 5
+singl --json queue wait   --id <task-id>   --timeout 3600 --interval 5   # one task
 singl --json queue list   --queue feature-x [--state failed,skipped]
 singl --json queue show   --id <task-id>            # includes agent_id
 singl queue graph  --queue feature-x                # ascii dependency tree (--json for the DAG)
@@ -496,6 +497,14 @@ answered.
 Without `--queue` it waits for every queue on the daemon at once. Default poll
 `--interval` is 5s; `--timeout 0` (the default) waits forever, so always pass a
 timeout for unattended work.
+
+`queue wait --id <task-id>` waits for that one task, whatever else its queue is
+doing (not combinable with `--queue`). Like `flow wait`, it exits `0` **only**
+when the task is `done`. It exits `1` when the task ends `failed`, `cancelled`
+or `skipped`, when `--timeout` expires, and also, returning early, when the task
+is `waiting_human`: answer it, then wait again. `--json` carries `task_id`,
+`outcome` (`done | failed | waiting_human | timeout`), the `task`,
+`waited_secs` and `timed_out`.
 
 Each task carries the `agent_id` of its most recent attempt, so the transcript
 stays reachable after the task finishes: `singl --json agents output --id
@@ -567,7 +576,7 @@ singl --json agents wait-all [--timeout <secs>] [--interval <secs>]
 `exit_code` appears **only** once the state is terminal — while an agent runs
 the field is absent, never a lying `0`. The full task prompt (can be
 kilobytes) is only included with `--full`; `get --last N` appends the last N
-output entries. Output entries carry a `type` discriminator (`text | tool_use
+output entries (`output` has no `--last`; its flag is `--tail`). Output entries carry a `type` discriminator (`text | tool_use
 | tool_result | system | error | result | user_input`, with `source` as a
 legacy alias) plus `tool_name`/`tool_id`/`is_error` for tool events;
 `output --tail N` keeps only the last N entries (applied after `--offset`).
@@ -767,7 +776,7 @@ idempotent for the repos that already cleaned.
 | `status` | — | — |
 | `questions` | list answer | `--agent` (list) `--id` `--message` (answer) |
 | `queue` | add list show graph wait cancel retry answer pause resume queues remove | `--file` `--workdir` `--prompt` `--bead` `--project` `--repo` (with `--bead`) `--title` `--after` `--queue` `--id` `--state` `--message` `--model` `--effort` `--timeout` `--interval` `--backend` `--use-worktree` `--context-file` `--allowed-tools` `--max-retries` `--on-failure` `--priority` `--smart-route` `--no-smart-route` |
-| `agents` | list get spawn resume kill remove output input wait wait-all watch watch-all chat stats | `--id` `--workdir` `--prompt` `--message` `--offset` `--tail` `--last` `--full` `--model` `--effort` `--smart-route` `--max-turns` `--timeout` `--interval` `--any` `--backend` |
+| `agents` | list get spawn resume kill remove output input wait wait-all watch watch-all chat stats | `--id` `--workdir` `--prompt` `--message` `--offset` `--tail` (`output`) `--last` (`get` only) `--full` `--model` `--effort` `--smart-route` `--max-turns` `--timeout` `--interval` `--any` `--backend` |
 | `flow` | start continue list show tree wait cancel remove | `--workdir` `--prompt` `--jira` `--bead` `--project` `--repo` (with `--bead`) `--review-prompt` `--max-rounds` `--rounds` (continue: extra rounds, default 3) `--title` `--id` `--state` `--model` `--effort` `--timeout` `--interval` `--backend` `--context-file` `--allowed-tools` `--reviewer-model` `--reviewer-effort` `--smart-route` `--no-smart-route` (no `--use-worktree`; `--max-retries` is rejected) |
 | `project` | list status load info refresh update branch-check context workflows | `--name` (load) `--project` (handle) `--branch` `--dir` (update) |
 | `workflows` | list create remove discover | `--project` `--branch` `--base-dir` (create makes a worktree per repo; remove tears the whole workflow down) |
