@@ -188,6 +188,13 @@ func (e *Engine) StartAgent(projectPath string, task string, opts AgentOptions) 
 	if labelled, ok := backend.(LabelledBackend); ok && opts.WorkflowID != "" {
 		labelled.SetLabels(map[string]string{"singl.workflow": opts.WorkflowID})
 	}
+	// A backend whose session is not a child of the process started here
+	// (herdr's hc terminal) has to be handed the variables itself.
+	if len(opts.ExtraEnv) > 0 {
+		if terminal, ok := backend.(TerminalEnvBackend); ok {
+			terminal.SetTerminalEnv(opts.ExtraEnv)
+		}
+	}
 	agent := newAgent(id, projectPath, task, opts, backend)
 	agent.soundCfg = e.soundCfg
 	agent.notify = func() { e.notifyUpdate(id) }

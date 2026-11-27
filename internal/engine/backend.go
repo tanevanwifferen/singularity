@@ -182,6 +182,16 @@ type LabelledBackend interface {
 	SetLabels(labels map[string]string)
 }
 
+// TerminalEnvBackend is implemented by backends whose agent session does not
+// inherit the environment of the process the engine starts, so
+// AgentOptions.ExtraEnv has to reach it another way. Called once, before the
+// subprocess is started.
+//
+// herdrBackend needs this: claude runs in a terminal owned by the hc core.
+type TerminalEnvBackend interface {
+	SetTerminalEnv(env []string)
+}
+
 // currentModels holds the active model table. nil means "use the compiled-in
 // defaults", which keeps backend construction free of filesystem access.
 var currentModels atomic.Pointer[config.ModelsConfig]

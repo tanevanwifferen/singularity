@@ -59,7 +59,7 @@ func runHerdrOneshot(prompt string, timeout time.Duration, hcBin string, labels 
 	if model != "" {
 		claudeArgs = append(claudeArgs, "--model", model)
 	}
-	driverArgs := herdrDriverArgs(name, sessionID, timeout, labels, claudeArgs)
+	driverArgs := herdrDriverArgs(name, sessionID, timeout, labels, nil, claudeArgs)
 	if hcBin != "" {
 		// Driver flags go before the `--` that starts claude's.
 		driverArgs = append([]string{driverArgs[0], "--hc", hcBin}, driverArgs[1:]...)

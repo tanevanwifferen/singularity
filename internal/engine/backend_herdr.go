@@ -32,6 +32,9 @@ type herdrBackend struct {
 	// labels are further labels for the terminal (see SetLabels).
 	labels map[string]string
 
+	// terminalEnv is handed to the terminal (see SetTerminalEnv).
+	terminalEnv []string
+
 	// sessionID is claude's --session-id, chosen here so the driver knows
 	// which transcript to tail.
 	sessionID string
@@ -175,11 +178,12 @@ func (b *herdrBackend) Args(model, effort string, maxTurns int, allowedTools []s
 			"limit in interactive mode); use a timeout to bound it", maxTurns))
 	}
 
-	return herdrDriverArgs(b.name, b.sessionID, b.turnTimeout, labels, claudeArgs)
+	return herdrDriverArgs(b.name, b.sessionID, b.turnTimeout, labels, b.terminalEnv, claudeArgs)
 }
 
 // herdrDriverArgs is the argv of `singularity herdr-driver`.
-func herdrDriverArgs(name, sessionID string, turn time.Duration, labels map[string]string, claudeArgs []string) []string {
+func herdrDriverArgs(name, sessionID string, turn time.Duration, labels map[string]string,
+	terminalEnv, claudeArgs []string) []string {
 	if turn <= 0 {
 		turn = herdrDefaultTurnTimeout
 	}
@@ -197,6 +201,9 @@ func herdrDriverArgs(name, sessionID string, turn time.Duration, labels map[stri
 	for _, k := range keys {
 		args = append(args, "--label", k+"="+labels[k])
 	}
+	for _, kv := range terminalEnv {
+		args = append(args, "--env", kv)
+	}
 	return append(append(args, "--"), claudeArgs...)
 }
 
@@ -205,6 +212,12 @@ func herdrDriverArgs(name, sessionID string, turn time.Duration, labels map[stri
 // overrides the driver passes (herdrTerminalEnv).
 func (b *herdrBackend) Env() []string {
 	return os.Environ()
+}
+
+// SetTerminalEnv implements TerminalEnvBackend. The variables travel to the
+// driver as --env flags and from there into terminal.run's env.
+func (b *herdrBackend) SetTerminalEnv(env []string) {
+	b.terminalEnv = append([]string(nil), env...)
 }
 
 // SetTurnTimeout implements TimeoutAwareBackend: the driver's per-turn limit

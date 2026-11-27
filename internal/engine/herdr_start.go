@@ -49,7 +49,7 @@ func (d *herdrDriver) start() error {
 		Cwd:    cwd,
 		Name:   d.name,
 		Labels: herdrTerminalLabels(d.labels, d.name, cwd, host, os.Getpid()),
-		Env:    herdrTerminalEnv(),
+		Env:    herdrTerminalEnv(d.env),
 		// Without these, a daemon that runs inside an hc terminal makes its
 		// agents children that die with it and send it notes.
 		NoParent: true,
@@ -66,7 +66,9 @@ func (d *herdrDriver) start() error {
 // CLAUDE_CONFIG_DIR are handed over so claude sees what the claude backend
 // would, and the transcript is where the driver looks for it. The child
 // session variables are blanked in case the core itself carries them.
-func herdrTerminalEnv() map[string]string {
+// extra holds the agent's own NAME=value pairs (AgentOptions.ExtraEnv, the
+// BEADS_DIR pin); they win.
+func herdrTerminalEnv(extra []string) map[string]string {
 	// MCP_TOOL_TIMEOUT keeps claude from giving up on an ask_questions call.
 	env := map[string]string{"CLAUDE_NO_ANALYTICS": "true", "MCP_TOOL_TIMEOUT": mcpToolTimeoutMS}
 	for _, k := range herdrChildEnvVars {
@@ -74,6 +76,11 @@ func herdrTerminalEnv() map[string]string {
 	}
 	for _, k := range []string{"PATH", "CLAUDE_CONFIG_DIR"} {
 		if v := os.Getenv(k); v != "" {
+			env[k] = v
+		}
+	}
+	for _, kv := range extra {
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
 			env[k] = v
 		}
 	}

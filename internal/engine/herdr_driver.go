@@ -84,7 +84,9 @@ type herdrDriver struct {
 	claude    string   // absolute path
 	agentArgs []string // claude's own flags
 	labels    map[string]string
-	timing    herdrTimings
+	// env are extra NAME=value pairs for the terminal's environment.
+	env    []string
+	timing herdrTimings
 	// trustFile is claude's config file, where start marks the work dir
 	// trusted (herdr_trust.go). Empty disables the step.
 	trustFile string
@@ -152,6 +154,16 @@ func (f herdrLabelFlag) Set(s string) error {
 	return nil
 }
 
+// repeatedFlag collects a flag given more than once.
+type repeatedFlag []string
+
+func (f *repeatedFlag) String() string { return strings.Join(*f, " ") }
+
+func (f *repeatedFlag) Set(v string) error {
+	*f = append(*f, v)
+	return nil
+}
+
 // RunHerdrDriver implements the `singularity herdr-driver` subcommand. It is
 // spawned by herdrBackend, not by users.
 func RunHerdrDriver(args []string) int {
@@ -165,6 +177,8 @@ func RunHerdrDriver(args []string) int {
 	transcriptDir := fs.String("transcript-dir", herdrClaudeConfigDir(), "claude config dir holding projects/*/<session>.jsonl")
 	trustFile := fs.String("claude-config", herdrClaudeConfigFile(), "claude config file to mark the work dir trusted in (empty: skip)")
 	fs.Var(labels, "label", "extra terminal label, key=value (repeatable)")
+	var env repeatedFlag
+	fs.Var(&env, "env", "NAME=value to set in the terminal (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -186,6 +200,7 @@ func RunHerdrDriver(args []string) int {
 	d.hc = hcClient{bin: bin}
 	d.agentArgs = fs.Args()
 	d.labels = labels
+	d.env = env
 	d.trustFile = *trustFile
 	if *turnMS > 0 {
 		d.timing.turn = time.Duration(*turnMS) * time.Millisecond

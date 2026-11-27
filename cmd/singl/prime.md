@@ -689,11 +689,15 @@ multiplexer, which singularity no longer uses). What to know:
   hand. There is no screen fallback: a turn with no reply in the transcript shows an
   error entry that names `hc read <t> --lines 200`.
 - **environment.** claude gets the hc server's environment, not the daemon's. The
-  daemon's `PATH` and `CLAUDE_CONFIG_DIR` are passed on; claude's child-session
-  variables (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, …) are blanked, because a
-  claude that inherits them stops saving the transcript. `MCP_TOOL_TIMEOUT` is set so
-  that claude never gives up on an `ask_questions` call. Other daemon variables do
-  not reach claude.
+  daemon's `PATH` and `CLAUDE_CONFIG_DIR` are passed on, and so is the agent's
+  `BEADS_DIR` when it gets one (step 2c); claude's child-session variables
+  (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, …) are blanked, because a claude
+  that inherits them stops saving the transcript. `MCP_TOOL_TIMEOUT` is set so that
+  claude never gives up on an `ask_questions` call. Other daemon variables do not
+  reach claude. The daemon drops inherited `BEADS_DIR`, `BEADS_DB` and `BD_DB`
+  from its own environment, but it cannot drop them from the hc server's: an hc
+  server started from a shell that had one set hands it to every herdr agent
+  (a `BEADS_DIR` pin replaces only `BEADS_DIR`).
 - **trust dialog.** The driver marks the work dir trusted in claude's config before
   the start, and answers the dialog itself if it still appears. Any other blocked
   state at startup fails the spawn.
