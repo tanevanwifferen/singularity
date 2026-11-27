@@ -400,11 +400,7 @@ func (b *piBackend) parseToolEnd(event map[string]interface{}) ([]*BackendEvent,
 
 	var resultText string
 	if result, ok := event["result"].(map[string]interface{}); ok {
-		if content, ok := result["content"].([]interface{}); ok && len(content) > 0 {
-			if first, ok := content[0].(map[string]interface{}); ok {
-				resultText, _ = first["text"].(string)
-			}
-		}
+		resultText = contentText(result["content"])
 	}
 
 	return []*BackendEvent{{

@@ -359,12 +359,18 @@ func (d *herdrDriver) settle() {
 	}
 }
 
+// emitOversized reports a transcript record too large for the engine to take.
+func (d *herdrDriver) emitOversized(size int64) {
+	d.emit(herdrMarkerErr, fmt.Sprintf("skipped an oversized event of %d bytes (claude transcript record)", size))
+}
+
 // pollTranscript forwards the new conversation records. The other records are
-// claude's bookkeeping. A record over the engine's line limit would end the
-// engine's reading of the agent, so it is reported instead of sent.
+// claude's bookkeeping. A record over the engine's line limit would be dropped
+// there, so it is reported instead of sent.
 func (d *herdrDriver) pollTranscript() {
 	d.trMu.Lock()
 	defer d.trMu.Unlock()
+	d.transcript.oversized = d.emitOversized
 	err := d.transcript.poll(func(record string) {
 		d.lastRecord = time.Now()
 		info := herdrClassifyRecord(record)
@@ -378,7 +384,7 @@ func (d *herdrDriver) pollTranscript() {
 		switch {
 		case !info.forward:
 		case len(record) > herdrMaxRecordBytes:
-			d.emit(herdrMarkerErr, fmt.Sprintf("a transcript record of %d bytes is too large to show", len(record)))
+			d.emitOversized(int64(len(record)))
 		default:
 			d.emit(herdrMarkerJSONL, record)
 		}

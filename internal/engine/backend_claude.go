@@ -99,6 +99,8 @@ func (b *claudeBackend) ParseEvent(line []byte) ([]*BackendEvent, error) {
 	switch eventType {
 	case "assistant":
 		return b.parseAssistantEvent(event)
+	case "user":
+		return b.parseUserEvent(event), nil
 	case "system":
 		return b.parseSystemEvent(event)
 	case "result":
@@ -145,7 +147,7 @@ func (b *claudeBackend) parseAssistantEvent(event map[string]interface{}) ([]*Ba
 			})
 
 		case "tool_result":
-			resultContent, _ := blockMap["content"].(string)
+			resultContent := contentText(blockMap["content"])
 			toolID, _ := blockMap["tool_use_id"].(string)
 			isError, _ := blockMap["is_error"].(bool)
 			events = append(events, &BackendEvent{
@@ -161,6 +163,33 @@ func (b *claudeBackend) parseAssistantEvent(event map[string]interface{}) ([]*Ba
 		return []*BackendEvent{{Kind: BackendIgnore}}, nil
 	}
 	return events, nil
+}
+
+// parseUserEvent reports the tool results that carry inline binary content (a
+// screenshot claude read), as their text plus a placeholder per image. The
+// other user events, echoed input and plain tool results, are not shown.
+func (b *claudeBackend) parseUserEvent(event map[string]interface{}) []*BackendEvent {
+	msg, _ := event["message"].(map[string]interface{})
+	content, _ := msg["content"].([]interface{})
+	var events []*BackendEvent
+	for _, block := range content {
+		blockMap, _ := block.(map[string]interface{})
+		if blockMap["type"] != "tool_result" || !hasBinaryBlock(blockMap["content"]) {
+			continue
+		}
+		toolID, _ := blockMap["tool_use_id"].(string)
+		isError, _ := blockMap["is_error"].(bool)
+		events = append(events, &BackendEvent{
+			Kind:    BackendToolResult,
+			Content: contentText(blockMap["content"]),
+			ToolID:  toolID,
+			IsError: isError,
+		})
+	}
+	if len(events) == 0 {
+		return []*BackendEvent{{Kind: BackendIgnore}}
+	}
+	return events
 }
 
 func (b *claudeBackend) parseSystemEvent(event map[string]interface{}) ([]*BackendEvent, error) {

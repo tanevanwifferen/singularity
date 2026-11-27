@@ -1,56 +1,99 @@
 package engine
 
 import (
-	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 )
 
+// maxAgentErrorBytes caps Agent.Error, which tasks and flows persist.
+const maxAgentErrorBytes = 16 * 1024
+
 // streamOutput reads JSONL from the backend subprocess stdout, normalises each
-// line via backend.ParseEvent, and dispatches the results.
+// line via backend.ParseEvent, and dispatches the results. It drains the pipe
+// to its end whatever a line holds (see readLines).
 func (a *Agent) streamOutput(r io.ReadCloser) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 256*1024), 1024*1024)
-
-	for scanner.Scan() {
-		line := scanner.Bytes()
+	err := readLines(r, func(line []byte) {
 		if len(line) == 0 {
-			continue
+			return
 		}
-
 		events, err := a.backend.ParseEvent(line)
 		if err != nil {
 			a.appendOutput("error", fmt.Sprintf("parse error: %v", err))
-			continue
+			return
 		}
 		for _, ev := range events {
 			a.handleBackendEvent(ev)
 		}
+	}, func(size int64) {
+		a.appendOutput("error", oversizedEventNote(size))
+	})
+	// os.ErrClosed is waitForExit closing the pipe: the process is gone.
+	if err != nil && !errors.Is(err, os.ErrClosed) {
+		a.abortStream(err)
 	}
-	// A scanner stops on error as silently as it stops on EOF, and the two
-	// mean opposite things: EOF is the subprocess exiting, an error (a line
-	// over the 1MiB token limit above all) is this loop giving up on a
-	// process that is still running and still producing events. Without this
-	// the agent just sits in AgentRunning until its timeout, with no clue
-	// why.
-	if err := scanner.Err(); err != nil {
-		a.appendOutput("error", fmt.Sprintf("output stream aborted: %v (no further agent events will be read)", err))
+}
+
+// abortStream ends an agent whose stdout can no longer be read. EOF means the
+// subprocess is exiting; any other error leaves it running with nobody
+// reading: it would block on the full pipe, its result would never be seen
+// and the agent would stay AgentRunning until its timeout. So an unfinished
+// agent is marked errored and the process is ended. The worktree, if any, is
+// kept.
+func (a *Agent) abortStream(cause error) {
+	msg := fmt.Sprintf("output stream aborted: %v (no further agent events will be read)", cause)
+
+	a.mu.Lock()
+	if a.State == AgentRunning || a.State == AgentStarting {
+		now := time.Now()
+		a.EndedAt = &now
+		a.State = AgentError
+		a.Error = msg
+	}
+	var proc *os.Process
+	if a.cmd != nil {
+		proc = a.cmd.Process
+	}
+	grace := a.terminationGrace()
+	a.mu.Unlock()
+
+	a.appendOutput("error", msg)
+
+	// In the background: waitForExit, which closes done, waits for this
+	// reader to return.
+	if proc != nil {
+		go func() { _ = terminateProcess(proc, a.done, grace) }()
 	}
 }
 
 // streamStderr reads stderr and appends as error entries
 func (a *Agent) streamStderr(r io.ReadCloser) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 256*1024)
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line != "" {
-			a.appendOutput("error", line)
+	err := readLines(r, func(line []byte) {
+		if len(line) > 0 {
+			a.appendOutput("error", string(line))
 		}
+	}, func(size int64) {
+		a.appendOutput("error", oversizedEventNote(size))
+	})
+	if err != nil && !errors.Is(err, os.ErrClosed) {
+		a.appendOutput("error", fmt.Sprintf("stderr stream aborted: %v", err))
+		// With the read end closed a writer gets an error; it cannot block.
+		_ = r.Close()
 	}
+}
+
+// storeEntry appends entry to the output buffer within the size limits (see
+// content.go). Every write to the buffer goes through it.
+func (a *Agent) storeEntry(entry OutputEntry) {
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
+	limit := min(maxEntryBytes, max(outputBudgetBytes-a.outputBytes, overBudgetEntryBytes))
+	entry.Content = capText(entry.Content, limit)
+	a.outputBytes += len(entry.Content)
+	a.output = append(a.output, entry)
 }
 
 // getOutput returns output entries from the given offset.
@@ -94,13 +137,11 @@ func (a *Agent) appendOutput(source, content string) {
 		return
 	}
 
-	a.outputMu.Lock()
-	a.output = append(a.output, OutputEntry{
+	a.storeEntry(OutputEntry{
 		Timestamp: time.Now(),
 		Source:    source,
 		Content:   content,
 	})
-	a.outputMu.Unlock()
 
 	if a.notify != nil {
 		a.notify()
@@ -109,13 +150,11 @@ func (a *Agent) appendOutput(source, content string) {
 
 // appendOutputLocked appends output when mu is already held (uses outputMu only).
 func (a *Agent) appendOutputLocked(source, content string) {
-	a.outputMu.Lock()
-	a.output = append(a.output, OutputEntry{
+	a.storeEntry(OutputEntry{
 		Timestamp: time.Now(),
 		Source:    source,
 		Content:   content,
 	})
-	a.outputMu.Unlock()
 
 	if a.notify != nil {
 		a.notify()

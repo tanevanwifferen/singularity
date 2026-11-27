@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -54,11 +53,14 @@ type herdrTranscriptTailer struct {
 	configDir string
 	sessionID string
 
-	path    string
-	offset  int64
-	partial []byte
+	path   string
+	offset int64
+	lines  lineAssembler // holds a record still being written
 	// records counts the complete records read so far.
 	records int
+	// oversized, when set, is told of each record over maxEventBytes, which
+	// is skipped.
+	oversized func(size int64)
 }
 
 func newHerdrTranscriptTailer(configDir, sessionID string) *herdrTranscriptTailer {
@@ -98,26 +100,22 @@ func (t *herdrTranscriptTailer) poll(emit func(record string)) error {
 	if _, err := f.Seek(t.offset, 0); err != nil {
 		return err
 	}
+	line := func(raw []byte) {
+		if record := strings.TrimSpace(string(raw)); record != "" {
+			t.records++
+			emit(record)
+		}
+	}
+	oversized := func(size int64) {
+		if t.oversized != nil {
+			t.oversized(size)
+		}
+	}
 	buf := make([]byte, 256*1024)
 	for {
 		n, rerr := f.Read(buf)
-		if n > 0 {
-			t.offset += int64(n)
-			t.partial = append(t.partial, buf[:n]...)
-			for {
-				nl := bytes.IndexByte(t.partial, '\n')
-				if nl < 0 {
-					break
-				}
-				line := strings.TrimSpace(string(t.partial[:nl]))
-				t.partial = t.partial[nl+1:]
-				if line == "" {
-					continue
-				}
-				t.records++
-				emit(line)
-			}
-		}
+		t.offset += int64(n)
+		t.lines.feed(buf[:n], line, oversized)
 		if rerr != nil {
 			return nil
 		}
@@ -193,24 +191,11 @@ func herdrToolResultEvents(content json.RawMessage) []*BackendEvent {
 }
 
 func herdrFlattenContent(raw json.RawMessage) string {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s
-	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &parts) != nil {
+	var content interface{}
+	if json.Unmarshal(raw, &content) != nil {
 		return ""
 	}
-	var texts []string
-	for _, p := range parts {
-		if p.Type == "text" && p.Text != "" {
-			texts = append(texts, p.Text)
-		}
-	}
-	return strings.Join(texts, "\n")
+	return contentText(content)
 }
 
 // herdrRecordInfo is what the driver needs to know about a record as it
@@ -267,6 +252,6 @@ func herdrClassifyRecord(record string) herdrRecordInfo {
 	return herdrRecordInfo{}
 }
 
-// herdrMaxRecordBytes keeps a marker line, base64 included, under the 1MiB
-// at which the engine stops reading an agent's output (agent_output.go).
-const herdrMaxRecordBytes = 700 * 1024
+// herdrMaxRecordBytes keeps a marker line, base64 included, within the line
+// the engine accepts (maxEventBytes).
+const herdrMaxRecordBytes = (maxEventBytes - 1024) / 4 * 3

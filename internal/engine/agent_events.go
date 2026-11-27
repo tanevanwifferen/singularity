@@ -26,9 +26,7 @@ func (a *Agent) handleBackendEvent(ev *BackendEvent) {
 			ToolName:  ev.ToolName,
 			ToolID:    ev.ToolID,
 		}
-		a.outputMu.Lock()
-		a.output = append(a.output, entry)
-		a.outputMu.Unlock()
+		a.storeEntry(entry)
 		if a.notify != nil {
 			a.notify()
 		}
@@ -41,9 +39,7 @@ func (a *Agent) handleBackendEvent(ev *BackendEvent) {
 			ToolID:    ev.ToolID,
 			IsError:   ev.IsError,
 		}
-		a.outputMu.Lock()
-		a.output = append(a.output, entry)
-		a.outputMu.Unlock()
+		a.storeEntry(entry)
 		if a.notify != nil {
 			a.notify()
 		}
@@ -141,7 +137,7 @@ func (a *Agent) handleResult(ev *BackendEvent) {
 			now := time.Now()
 			a.EndedAt = &now
 			a.State = AgentError
-			a.Error = ev.Content
+			a.Error = capText(ev.Content, maxAgentErrorBytes)
 		} else if !a.useWorktree {
 			now := time.Now()
 			a.EndedAt = &now

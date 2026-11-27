@@ -228,7 +228,7 @@ func TestHerdrDriverInterruptsTurnPastItsLimit(t *testing.T) {
 	}
 }
 
-// The engine stops reading an agent at a line over 1MiB.
+// The engine drops a line over maxEventBytes.
 func TestHerdrDriverReportsOversizedRecord(t *testing.T) {
 	f := newHCFake(t)
 	var out syncBuffer
@@ -241,7 +241,7 @@ func TestHerdrDriverReportsOversizedRecord(t *testing.T) {
 	if got := payloadsOf(t, out.String(), herdrMarkerJSONL); len(got) != 1 || !strings.Contains(got[0], "short") {
 		t.Errorf("forwarded %d records", len(got))
 	}
-	if errs := payloadsOf(t, out.String(), herdrMarkerErr); len(errs) != 1 || !strings.Contains(errs[0], "too large to show") {
+	if errs := payloadsOf(t, out.String(), herdrMarkerErr); len(errs) != 1 || !strings.Contains(errs[0], "skipped an oversized event of") {
 		t.Errorf("errors = %q", errs)
 	}
 }

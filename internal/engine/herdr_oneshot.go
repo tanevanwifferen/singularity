@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -95,6 +95,9 @@ func runHerdrOneshot(prompt string, timeout time.Duration, hcBin string, labels 
 	}
 
 	answer, resultErr := collectHerdrOneshotAnswer(stdout)
+	// After a failed read the driver may still be writing: with the pipe
+	// closed it gets an error, and ends, instead of blocking cmd.Wait.
+	_ = stdout.Close()
 
 	waitErr := cmd.Wait()
 	if resultErr != nil {
@@ -118,27 +121,31 @@ func runHerdrOneshot(prompt string, timeout time.Duration, hcBin string, labels 
 func collectHerdrOneshotAnswer(r io.Reader) (string, error) {
 	b := &herdrBackend{}
 	var lines []string
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		for _, ev := range b.parseLine(scanner.Text()) {
+	var resultErr error
+	// It reads to the end even after a failed result: a driver blocked on a
+	// full pipe never exits.
+	readErr := readLines(r, func(line []byte) {
+		for _, ev := range b.parseLine(string(line)) {
 			switch ev.Kind {
 			case BackendText:
 				lines = append(lines, ev.Content)
 			case BackendResult:
-				if ev.IsResultError {
-					return "", fmt.Errorf("%s", ev.Content)
+				if ev.IsResultError && resultErr == nil {
+					resultErr = errors.New(ev.Content)
 				}
-				// Success: keep draining stdout (the driver still has to
-				// exit) but the answer is already complete.
 			case BackendError:
 				// Driver-level warnings are not fatal on their own — the
 				// transcript text collected so far still stands.
 			}
 		}
+	}, func(size int64) {
+		fmt.Fprintf(os.Stderr, "herdr-oneshot: %s\n", oversizedEventNote(size))
+	})
+	if resultErr != nil {
+		return "", resultErr
 	}
-	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("read driver output: %w", err)
+	if readErr != nil {
+		return "", fmt.Errorf("read driver output: %w", readErr)
 	}
 	return strings.Join(lines, "\n"), nil
 }

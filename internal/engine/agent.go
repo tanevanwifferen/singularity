@@ -87,8 +87,9 @@ type Agent struct {
 	ExitCode  int        `json:"exit_code"`
 
 	// Output buffer
-	output   []OutputEntry
-	outputMu sync.Mutex
+	output      []OutputEntry
+	outputBytes int // entry text stored so far (storeEntry)
+	outputMu    sync.Mutex
 
 	// Process management
 	cmd      *exec.Cmd

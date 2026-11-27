@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -86,10 +87,12 @@ func TestHerdrDriverHCIntegration(t *testing.T) {
 	var terminal string
 	var text []string
 	var result *BackendEvent
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 256*1024), 1024*1024)
-	for result == nil && scanner.Scan() {
-		events, _ := b.ParseEvent(scanner.Bytes())
+	lines := bufio.NewReader(stdout)
+	var readErr error
+	for result == nil && readErr == nil {
+		var line []byte
+		line, readErr = lines.ReadBytes('\n')
+		events, _ := b.ParseEvent(bytes.TrimRight(line, "\n"))
 		for _, ev := range events {
 			switch ev.Kind {
 			case BackendSessionInit:
@@ -104,7 +107,7 @@ func TestHerdrDriverHCIntegration(t *testing.T) {
 		}
 	}
 	if result == nil {
-		t.Fatalf("the driver ended without a result (scan error: %v)", scanner.Err())
+		t.Fatalf("the driver ended without a result (read error: %v)", readErr)
 	}
 	if result.IsResultError {
 		t.Fatalf("turn result = %+v, want success", result)

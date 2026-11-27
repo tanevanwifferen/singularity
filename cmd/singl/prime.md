@@ -571,6 +571,13 @@ output entries. Output entries carry a `type` discriminator (`text | tool_use
 | tool_result | system | error | result | user_input`, with `source` as a
 legacy alias) plus `tool_name`/`tool_id`/`is_error` for tool events;
 `output --tail N` keeps only the last N entries (applied after `--offset`).
+An entry is not the raw event. Inline binary content (a screenshot a tool
+read) is stored as a placeholder such as `[image, 412 KB]`; an entry over
+256 KiB ends in a `[truncated: …]` marker (after 32 MiB of stored text, each
+further entry is cut at 4 KiB); and an event line over 64 MiB is skipped, with
+a `skipped an oversized event of N bytes` error entry. None of these stops the
+agent. If its output can no longer be read at all, the agent ends `error` and
+its process is stopped.
 
 Keep your own per-agent output cursor and advance `--offset`.
 The output stream includes the prompts: the initial task and every follow-up

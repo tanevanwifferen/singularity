@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -34,22 +35,32 @@ func (a *Agent) start() error {
 		a.closeDone()
 		return fmt.Errorf("agent %s stdin pipe: %w", a.ID, err)
 	}
-	a.stdout, err = a.cmd.StdoutPipe()
+	// Our own pipes, not cmd.StdoutPipe: cmd.Wait closes those as soon as
+	// the process exits, which loses whatever has not been read yet, the
+	// result of the turn included.
+	stdout, stdoutW, err := os.Pipe()
 	if err != nil {
 		a.setState(AgentError)
 		a.Error = fmt.Sprintf("stdout pipe: %v", err)
 		a.closeDone()
 		return fmt.Errorf("agent %s stdout pipe: %w", a.ID, err)
 	}
-	a.stderr, err = a.cmd.StderrPipe()
+	defer stdoutW.Close() // the child has its own copy after Start
+	stderr, stderrW, err := os.Pipe()
 	if err != nil {
+		stdout.Close()
 		a.setState(AgentError)
 		a.Error = fmt.Sprintf("stderr pipe: %v", err)
 		a.closeDone()
 		return fmt.Errorf("agent %s stderr pipe: %w", a.ID, err)
 	}
+	defer stderrW.Close()
+	a.cmd.Stdout, a.cmd.Stderr = stdoutW, stderrW
+	a.stdout, a.stderr = stdout, stderr
 
 	if err := a.cmd.Start(); err != nil {
+		stdout.Close()
+		stderr.Close()
 		a.setState(AgentError)
 		a.Error = fmt.Sprintf("start: %v", err)
 		a.closeDone()
@@ -70,9 +81,22 @@ func (a *Agent) start() error {
 	}
 	a.appendOutputLocked("system", fmt.Sprintf("Agent %s started [%s]", a.ID, a.backend.Name()))
 
-	go a.streamOutput(a.stdout)
-	go a.streamStderr(a.stderr)
-	go a.waitForExit()
+	var streams sync.WaitGroup
+	streams.Add(2)
+	go func() {
+		defer streams.Done()
+		a.streamOutput(stdout)
+	}()
+	go func() {
+		defer streams.Done()
+		a.streamStderr(stderr)
+	}()
+	drained := make(chan struct{})
+	go func() {
+		streams.Wait()
+		close(drained)
+	}()
+	go a.waitForExit(drained)
 
 	// Send post-start configuration commands (e.g. thinking level for pi).
 	for _, cmd := range a.backend.PostStartCommands(a.effort) {
@@ -150,9 +174,23 @@ func (a *Agent) sendInitialInput(task string) error {
 	return err
 }
 
-// waitForExit waits for the subprocess to finish
-func (a *Agent) waitForExit() {
+// outputDrainTimeout bounds how long an exited process's output is still
+// read. What it wrote itself is read at once; the bound is for a child of its
+// own that inherited the pipe and holds it open.
+const outputDrainTimeout = 2 * time.Second
+
+// waitForExit waits for the subprocess to finish. drained is closed once
+// stdout and stderr have been read to their ends; the final state is decided
+// after that, so that a result still in the pipe counts.
+func (a *Agent) waitForExit(drained <-chan struct{}) {
 	err := a.cmd.Wait()
+
+	select {
+	case <-drained:
+	case <-time.After(outputDrainTimeout):
+	}
+	a.stdout.Close()
+	a.stderr.Close()
 
 	a.mu.Lock()
 	if a.EndedAt == nil {
