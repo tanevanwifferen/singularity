@@ -1,0 +1,2 @@
+cannot reassign t-2f0: held by "bob" (in_progress); coordinate with the holder (bd mail bob) — pass --force only if their claim is abandoned (crashed agent, expired lease), or use bd reclaim
+{"error":"1 of 1 issues failed to update","failed":[{"id":"t-2f0","error":"cannot reassign t-2f0: held by \"bob\" (in_progress); coordinate with the holder (bd mail bob) — pass --force only if their claim is abandoned (crashed agent, expired lease), or use bd reclaim"}],"schema_version":1}

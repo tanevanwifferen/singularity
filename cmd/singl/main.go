@@ -18,6 +18,8 @@ var globals struct {
 	server string
 	json   bool
 	repo   string
+	// repoSource says where repo came from: flag, env, config or cwd.
+	repoSource string
 }
 
 func main() {
@@ -27,6 +29,12 @@ func main() {
 	flag.StringVar(&globals.repo, "repo", cfg.Repo, "default repo path (auto-detected from cwd git root if unset)")
 	flag.Usage = printUsage
 	flag.Parse()
+	globals.repoSource = cfg.RepoSource
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "repo" {
+			globals.repoSource = fromFlag
+		}
+	})
 
 	args := flag.Args()
 	if len(args) == 0 {
@@ -84,6 +92,8 @@ func main() {
 		code = cmdForge(ctx, verb, rest)
 	case "jira":
 		code = cmdJira(ctx, verb, rest)
+	case "beads":
+		code = cmdBeads(ctx, verb, rest)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -125,6 +135,7 @@ Commands:
   project    list | status | load | info | refresh | branch-check | context | workflows
   forge      info | auth | provider
   jira       search | get | mine | create | update | comment | link | ai
+  beads      list | ready | show | create | update | close | comment | dep | status | install | init   (pass --project)
 `)
 }
 

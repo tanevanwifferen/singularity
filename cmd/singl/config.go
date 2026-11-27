@@ -13,6 +13,9 @@ type singlConfig struct {
 	Server string `json:"server"` // SINGL_SERVER
 	Repo   string `json:"repo"`   // SINGL_REPO, or auto-detected from .git
 	JSON   bool   `json:"json"`   // SINGL_FORMAT=json
+	// RepoSource says where Repo came from: "config", "env" or "cwd".
+	// `singl beads` reports it, and warns when scripts rely on the cwd.
+	RepoSource string `json:"-"`
 }
 
 // loadConfig builds defaults that main() uses as flag initial values.
@@ -28,13 +31,16 @@ func loadConfig() singlConfig {
 			}
 		}
 	}
+	if cfg.Repo != "" {
+		cfg.RepoSource = fromConfig
+	}
 
 	// 2. Env vars override the config file
 	if v := os.Getenv("SINGL_SERVER"); v != "" {
 		cfg.Server = v
 	}
 	if v := os.Getenv("SINGL_REPO"); v != "" {
-		cfg.Repo = v
+		cfg.Repo, cfg.RepoSource = v, fromEnv
 	}
 	if os.Getenv("SINGL_FORMAT") == "json" {
 		cfg.JSON = true
@@ -43,6 +49,9 @@ func loadConfig() singlConfig {
 	// 3. Repo still empty — auto-detect from cwd git root
 	if cfg.Repo == "" {
 		cfg.Repo = detectGitRepo()
+		if cfg.Repo != "" {
+			cfg.RepoSource = fromCwd
+		}
 	}
 
 	return cfg

@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +29,10 @@ type localProjectService struct {
 	// working inside the workflow before its worktrees are deleted. nil
 	// (tests that only exercise persistence) means there is nothing to kill.
 	agent service.AgentService
+	// beads supplies the beads state of `project status|info` and is told
+	// to drop it when a project is refreshed or its repos change. May be
+	// nil.
+	beads *localBeadsService
 
 	mu       sync.RWMutex
 	handles  map[service.ProjectHandle]*project.Project
@@ -159,7 +164,9 @@ func (s *localProjectService) Info(ctx context.Context, handle service.ProjectHa
 		return nil, err
 	}
 	key, _ := s.keyForHandle(handle)
-	return buildProjectInfo(handle, key, p), nil
+	info := buildProjectInfo(handle, key, p)
+	info.Beads = s.beadsState(ctx, handle)
+	return info, nil
 }
 
 // Status returns the aggregated multi-repo status snapshot.
@@ -171,7 +178,9 @@ func (s *localProjectService) Status(ctx context.Context, handle service.Project
 	if err != nil {
 		return nil, err
 	}
-	return p.Status(), nil
+	status := p.Status()
+	status.Beads = s.beadsState(ctx, handle)
+	return status, nil
 }
 
 // Refresh re-scans the project's repos and returns the fresh status.
@@ -184,7 +193,30 @@ func (s *localProjectService) Refresh(ctx context.Context, handle service.Projec
 		return nil, err
 	}
 	p.Refresh()
-	return p.Status(), nil
+	s.invalidateBeads(handle)
+	status := p.Status()
+	status.Beads = s.beadsState(ctx, handle)
+	return status, nil
+}
+
+// beadsState is best effort: a project is reported whether or not its
+// beads state can be.
+func (s *localProjectService) beadsState(ctx context.Context, handle service.ProjectHandle) *service.BeadsProjectState {
+	if s.beads == nil {
+		return nil
+	}
+	state, err := s.beads.stateOf(ctx, handle)
+	if err != nil {
+		log.Printf("beads: state of %s: %v", handle, err)
+		return nil
+	}
+	return state
+}
+
+func (s *localProjectService) invalidateBeads(handle service.ProjectHandle) {
+	if s.beads != nil {
+		s.beads.invalidateProject(handle)
+	}
 }
 
 // UpdateRepos rescans dir for git repos and reconciles the project's config
@@ -209,6 +241,9 @@ func (s *localProjectService) UpdateRepos(ctx context.Context, handle service.Pr
 	if cfgPath == "" {
 		cfgPath = project.GetDefaultConfigPath()
 	}
+
+	// The repo set may change below, and with it where the beads are.
+	defer s.invalidateBeads(handle)
 
 	sync, err := project.SyncProjectRepos(cfgPath, key, dir)
 	if err != nil {

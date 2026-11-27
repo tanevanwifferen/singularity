@@ -67,7 +67,8 @@ Every configured project is addressable immediately: `--project proj-<key>` (or
 just `--project <key>`) loads it on first use, daemon-side. There is no load
 step — `project load --name <key>` merely warms the cache and returns the lean
 info in one call. Commands taking a project handle: all `project *`,
-`diff all-repos`, `sync all`, `stash list-all|all|apply-all`.
+`diff all-repos`, `sync all`, `stash list-all|all|apply-all`, all `beads *`,
+and `flow start --bead` / `queue add --bead`.
 
 ## Delegating work
 
@@ -159,7 +160,8 @@ anywhere the daemon mints one and returns its ID.
 Per-task keys: `name`, `title`, `workdir` (`work_dir` accepted too), `prompt`,
 `after`, `priority` (higher dispatches first among ready tasks), `max_retries`,
 `on_failure` (`block` — the default, dependents are skipped — `continue`, or
-`abort-queue`), and `opts`: `model`, `effort`, `timeout_secs`, `backend`,
+`abort-queue`), `bead_id` and `project` (step 2c; with `bead_id` the `prompt`
+is optional), and `opts`: `model`, `effort`, `timeout_secs`, `backend`,
 `use_worktree`, `max_turns`, `context_files`, `allowed_tools`. Unknown keys are
 an error, so a typo is reported instead of silently submitting an empty prompt.
 
@@ -238,8 +240,9 @@ that stages the change, commits it with a descriptive message, and neither
 pushes nor switches branches. The flow is marked `accepted` in the same
 transition that submits it, so **`flow wait` exiting `0` does not mean the
 commit has landed** — the commit agent is usually still running. The task is
-fire-and-forget: it is not recorded on the flow (`flow show` and `flow tree`
-do not list it), and if it fails the flow stays `accepted`.
+fire-and-forget: it is not a step of the flow (`flow show` and `flow tree`
+do not list it; only its ID is on the flow record, as `commit_task_id` in
+`--json`), and if it fails the flow stays `accepted`.
 
 **A work step that commits anyway is recorded, not undone.** The implement and
 fix prompts say plainly not to run `git commit` whatever the goal text says (a
@@ -354,6 +357,93 @@ Two flags that are deliberately *not* there:
 - **`--max-retries` is registered but rejected** with exit `2`: no per-task
   retry count reaches the daemon. A flow's liveness bound is `--timeout` and
   its round bound is `--max-rounds`.
+
+**2c — issue-driven work with beads.** [beads](https://github.com/steveyegge/beads)
+(`bd`) is an issue tracker for coding agents, kept in a repo's `.beads/`. It
+is used automatically wherever it is there — nothing turns it on. Every
+project is in one state: `ready` (bd installed and a `.beads` database
+found), `not_initialized` or `not_installed`. The Live state section below
+lists it for every project, with the handle to pass; `project status|info`
+and `beads status` report it too. A project's beads are the `.beads` of its
+root directory if there is one, else the `.beads` of each of its repos (every
+issue then names its `repo`). A worktree always means its main repository.
+
+**Always address beads by project:** pass `--project <handle>` (or `--repo
+<abs path>`) to every `singl beads` verb and to `flow start --bead` / `queue
+add --bead`; never rely on cwd, never `cd` somewhere to run a beads command,
+and never run raw `bd` yourself — raw `bd` is for spawned agents inside their
+own worktree, where it resolves to their project automatically. The reason:
+one orchestrator drives many projects at once, and its cwd says nothing about
+which project it means.
+
+```
+singl --json beads ready --project proj-x            # what can be started now
+singl --json beads show  --project proj-x --id x-a1b
+singl --json flow start --project proj-x --workdir <worktree> --bead x-a1b \
+  --prompt "extra instructions, optional" --max-rounds 3 --timeout 1800
+singl --json beads create --project proj-x --title "..." --type bug --deps discovered-from:x-a1b
+```
+
+With `--bead` the daemon builds the title and goal from the issue
+(description, acceptance criteria, design, notes, dependency ids), appending
+`--prompt` as extra instructions. It looks the bead up in the project that
+owns `--workdir` (a worktree maps to its project), not in your cwd; a
+`--project` that does not own `--workdir` exits `2` and names both. `--bead`
+and `--jira` together exit `2`, as do `queue add --bead` and `--use-worktree`
+(a merge-back that fails still ends a task `done`, so the bead would close
+with the work unmerged). The lifecycle runs daemon-side, so it happens
+whether or not you are waiting:
+
+| When | The bead |
+|---|---|
+| `flow start --bead` / `queue add --bead` | `in_progress`, assigned to the actor `singularity` (refused if another actor holds it, or if it is closed) |
+| flow `accepted` **and** its commit task `done` | closed; the reason carries the commit hash |
+| flow `rejected` / `errored` / `cancelled`, or accepted with a commit step that did not succeed | stays `in_progress`; a comment names the flow and how it ended |
+| `queue add --bead` task `done` | closed with the commit hash (the daemon adds "commit your work" to the prompt itself) |
+| that task `failed` / `cancelled` / `skipped` | stays `in_progress`; a comment |
+
+A `flow continue` or `queue retry` is reported again when it ends again, so a
+later success closes the bead. `flow show|list` and `queue show|list` carry
+the bead id (`bead_id` in JSON). Agents that flows and queued tasks spawn in a
+`ready` repo are told so at the end of their prompt (the project, the beads
+directory, `bd prime`, and to file follow-ups with `bd create` instead of
+TODO comments) and get `BEADS_DIR` set, so their raw `bd` reaches the right
+database.
+
+Verbs:
+
+```
+singl --json beads status  --project proj-x                  # state, bd/bv versions, workspaces, counts
+singl --json beads list    --project proj-x [--status open] [--priority 1] [--label a,b] [--assignee u] [--limit 0]
+singl --json beads ready   --project proj-x
+singl --json beads show    --project proj-x --id x-a1b       # with dependencies and comments
+singl --json beads create  --project proj-x --title T [--description D] [--type bug] [--priority 1] [--labels a,b] [--deps id,type:id]
+singl --json beads update  --project proj-x --id x-a1b [--status S] [--priority P] [--assignee A] [--title T] [--description D]
+singl --json beads close   --project proj-x --id x-a1b --reason R [--force]
+singl --json beads comment --project proj-x --id x-a1b --body B
+singl --json beads dep add    --project proj-x --id x-a1b --on x-c2d [--type blocks]
+singl --json beads dep remove --project proj-x --id x-a1b --on x-c2d
+```
+
+Every answer says what it resolved: JSON carries `project` (handle, empty for
+a repo outside any project), `beads_dir` (absolute) and `resolved_from`
+(`flag` | `env` | `config` | `cwd`); markdown starts with a header line naming
+project and prefix. Without `--project`/`--repo` the cwd's git root is used,
+which exists for humans: when stdout is not a terminal, one warning line on
+stderr names the project it resolved to (the exit code does not change). When
+several repos of a project have their own beads, an issue id picks its
+workspace by prefix, and `beads create` needs `--repo-name <repo>` (or
+`--repo <path>`).
+
+A command that needs beads and finds them not `ready` exits `1` with the
+reason and the exact next command; a failing `bd` exits `1` with bd's own
+stderr. **singularity never installs or initialises anything unasked.**
+`beads install [--viewer]` and `beads init --project proj-x [--prefix p]`
+print a plan and do nothing; `--run` executes it. Do not add `--run` without
+the user's consent. `init` runs `bd init --non-interactive` in the main
+repository root, and bd also writes `AGENTS.md`, `CLAUDE.md`, agent config
+directories and git hooks. `install` runs on the host `singl` runs on, and a
+command that may prompt is refused without a terminal.
 
 **3 — wait for the queue, then read the results.** `queue wait` blocks by
 polling the daemon (no streaming) and fully supports `--json`:
@@ -655,9 +745,9 @@ idempotent for the repos that already cleaned.
 |---|---|---|
 | `status` | — | — |
 | `questions` | list answer | `--agent` (list) `--id` `--message` (answer) |
-| `queue` | add list show graph wait cancel retry answer pause resume queues remove | `--file` `--workdir` `--prompt` `--title` `--after` `--queue` `--id` `--state` `--message` `--model` `--effort` `--timeout` `--interval` `--backend` `--use-worktree` `--context-file` `--allowed-tools` `--max-retries` `--on-failure` `--priority` `--smart-route` `--no-smart-route` |
+| `queue` | add list show graph wait cancel retry answer pause resume queues remove | `--file` `--workdir` `--prompt` `--bead` `--project` `--repo` (with `--bead`) `--title` `--after` `--queue` `--id` `--state` `--message` `--model` `--effort` `--timeout` `--interval` `--backend` `--use-worktree` `--context-file` `--allowed-tools` `--max-retries` `--on-failure` `--priority` `--smart-route` `--no-smart-route` |
 | `agents` | list get spawn resume kill remove output input wait wait-all watch watch-all chat stats | `--id` `--workdir` `--prompt` `--message` `--offset` `--tail` `--last` `--full` `--model` `--effort` `--smart-route` `--max-turns` `--timeout` `--interval` `--any` `--backend` |
-| `flow` | start continue list show tree wait cancel remove | `--workdir` `--prompt` `--review-prompt` `--max-rounds` `--rounds` (continue: extra rounds, default 3) `--title` `--id` `--state` `--model` `--effort` `--timeout` `--interval` `--backend` `--context-file` `--allowed-tools` `--reviewer-model` `--reviewer-effort` `--smart-route` `--no-smart-route` (no `--use-worktree`; `--max-retries` is rejected) |
+| `flow` | start continue list show tree wait cancel remove | `--workdir` `--prompt` `--jira` `--bead` `--project` `--repo` (with `--bead`) `--review-prompt` `--max-rounds` `--rounds` (continue: extra rounds, default 3) `--title` `--id` `--state` `--model` `--effort` `--timeout` `--interval` `--backend` `--context-file` `--allowed-tools` `--reviewer-model` `--reviewer-effort` `--smart-route` `--no-smart-route` (no `--use-worktree`; `--max-retries` is rejected) |
 | `project` | list status load info refresh update branch-check context workflows | `--name` (load) `--project` (handle) `--branch` `--dir` (update) |
 | `workflows` | list create remove discover | `--project` `--branch` `--base-dir` (create makes a worktree per repo; remove tears the whole workflow down) |
 | `branches` | list checkout create delete head compare | `--repo` `--branch` `--start-point` `--base` `--head` `--force` |
@@ -672,6 +762,7 @@ idempotent for the repos that already cleaned.
 | `forge` | info auth provider | `--repo` |
 | `jira` | search get mine create update comment link ai | `--jql` `--key` `--project` `--type` `--summary` `--desc` `--field` `--value` `--body` `--from` `--to` |
 | `jira ai` | refine stories review | `--key` `--repo` `--focus` `--instruction` `--project` |
+| `beads` | list ready show create update close comment dep status install init | `--project` `--repo` `--id` `--status` `--priority` `--label` `--assignee` `--limit` `--title` `--description` `--type` `--labels` `--deps` `--repo-name` `--reason` `--force` `--body` `--on` `--prefix` `--viewer` `--run` (`dep add`, `dep remove`) |
 
 Streaming (blocking) commands: `agents watch`, `agents watch-all`, `agents chat`,
 `sync fetch|pull|push|pull-rebase|all`, `workflows discover`. They reject `--json`.
@@ -756,6 +847,11 @@ unfinished, else `success`; skipped jobs are ignored unless all were skipped (`s
   content goes through an agent — including a one-line config flip or a
   mechanical rename across files. "It's only one line" is exactly how an
   orchestrator ends up with an untracked, unreviewed diff no task accounts for.
+- The TUI has a **Beads view** for the selected project — `F8` in repo mode,
+  `F9` in project mode when its beads are `ready`, and always under `g`, `i`:
+  `j`/`k` move, `enter` details, `f` open/ready/all, `r` refresh, `v` opens
+  `bv`, `i` offers install or init behind a confirmation showing the exact
+  command.
 - The TUI has a **Flows view** — `F6` in repo mode, `F7` in project mode (it sits
   right after Agents) — with the flow list on the left and the selected flow's
   round/step tree on the right: `tab` switches pane, `j`/`k` and arrows move,
@@ -773,6 +869,14 @@ unfinished, else `success`; skipped jobs are ignored unless all were skipped (`s
 - This is context discipline, not ceremony: you hold the plan and the state of
   the fleet, agents hold the implementation detail. Every file you edit yourself
   is detail you loaded instead of overview you exist to keep.
+- **Address beads by project, always.** Pass `--project <handle>` (or `--repo
+  <abs path>`) to every `singl beads` verb and to `flow start --bead` /
+  `queue add --bead`; never rely on cwd, never `cd` somewhere to run a beads
+  command, and never run raw `bd` yourself — raw `bd` is for spawned agents
+  inside their own worktree, where it resolves to their project
+  automatically. One orchestrator drives many projects at once, and its cwd
+  says nothing about which project it means.
+<!-- beads-rules -->
 
 ## Known gaps in this build
 
@@ -820,6 +924,25 @@ unfinished, else `success`; skipped jobs are ignored unless all were skipped (`s
   `agents remove`, `queue cancel`, a completed task and `daemon stop` all end
   the agent's process but leave its checkout and branch on disk. Clean them
   up yourself with the TUI's Worktrees view or `git worktree remove`/`prune`.
+
+- **Beads gaps.** The commit hash in a close reason is the HEAD of the work
+  directory once the commit step is `done` (in a workflow directory: the HEAD
+  of each repo committed to since the work started). When the commit step had
+  nothing to commit, that is the earlier commit. A `bd` failure during the
+  lifecycle is retried with a growing delay and only logged by the daemon.
+- The daemon claims and closes beads as the actor `singularity`, and bd
+  refuses to let anyone else close or reassign such an `in_progress` bead:
+  use `beads close --force` to close one by hand.
+- `flow remove` is refused while an accepted `--bead` flow's commit task is
+  still live. Removing any other finished flow, or a queue, before the daemon
+  has reported on its bead (normally within seconds) drops that report.
+- Only agents dispatched through the queue (flow steps included) get the
+  beads paragraph and `BEADS_DIR`. A bare `agents spawn` or `agents resume`
+  does not; from a worktree its `bd` still finds the main repository's beads,
+  but not a project-root `.beads` above the repo. The paragraph is added when
+  the task is dispatched, so `queue show` does not list it in the prompt.
+- `beads install` and the TUI's install action run on the client's host. With
+  a remote daemon they do not install on the daemon's host.
 
 ## Improving the tool
 

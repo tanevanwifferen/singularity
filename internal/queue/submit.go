@@ -139,6 +139,8 @@ func (m *Manager) Add(specs []TaskSpec) ([]Task, error) {
 			MaxRetries: s.MaxRetries,
 			OnFailure:  s.OnFailure,
 			Priority:   s.Priority,
+			BeadID:     s.BeadID,
+			BeadsDir:   s.BeadsDir,
 			CreatedAt:  now,
 		}
 		q := m.queues[s.QueueID]

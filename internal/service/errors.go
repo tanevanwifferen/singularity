@@ -67,6 +67,20 @@ var (
 	// on unknown task t9" is not something an HTTP handler can check.
 	ErrInvalidRequest = errors.New("invalid request")
 
+	// ErrBeadsNotInstalled indicates the daemon host has no bd executable.
+	// The message carries the command that offers to install it. Code:
+	// "BEADS_NOT_INSTALLED".
+	ErrBeadsNotInstalled = errors.New("bd is not installed")
+
+	// ErrBeadsNotInitialized indicates bd is installed but the project or
+	// repository has no .beads database. The message carries the command
+	// that initialises one. Code: "BEADS_NOT_INITIALIZED".
+	ErrBeadsNotInitialized = errors.New("beads is not initialised")
+
+	// ErrBeadsFailed indicates a bd command failed. The message passes bd's
+	// own stderr through. Code: "BEADS_FAILED".
+	ErrBeadsFailed = errors.New("bd failed")
+
 	// ErrCanceled indicates the operation was canceled via context. Code: "CANCELED".
 	ErrCanceled = errors.New("canceled")
 )

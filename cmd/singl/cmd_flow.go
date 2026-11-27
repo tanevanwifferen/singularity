@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strings"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/api"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
@@ -47,7 +46,7 @@ func cmdFlow(ctx context.Context, verb string, args []string) int {
 func runFlowStart(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("flow-start", flag.ContinueOnError)
 	workdir := fs.String("workdir", "", "working directory every round runs in (required)")
-	prompt := fs.String("prompt", "", "the implementer's goal, repeated verbatim to every fixer (required unless --jira is given)")
+	prompt := fs.String("prompt", "", "the implementer's goal, repeated verbatim to every fixer (required unless --jira or --bead is given; with either, extra instructions)")
 	jiraKey := fs.String("jira", "", "Jira issue key (e.g. PROJ-123) to build the goal from instead of --prompt")
 	reviewPrompt := fs.String("review-prompt", "", "extra instructions for the reviewer")
 	maxRounds := fs.Int("max-rounds", 0, "give up after N rejected rounds, 1..20 (0 = daemon default of 3)")
@@ -72,15 +71,20 @@ func runFlowStart(ctx context.Context, args []string) int {
 	planning := fs.Bool("planning", false, "run a planning phase before round 1, refining the goal before the implementer starts")
 	plannerModel := fs.String("planner-model", "", "model for the planning step only (default: --model)")
 	plannerEffort := fs.String("planner-effort", "", "effort for the planning step only (default: --effort)")
+	bead := addBeadFlags(fs)
 	if code, done := parseArgs(fs, args); done {
 		return code
+	}
+	if msg := bead.usage(*jiraKey != ""); msg != "" {
+		fmt.Fprintln(os.Stderr, "error: "+msg)
+		return 2
 	}
 	if *workdir == "" {
 		fmt.Fprintln(os.Stderr, "error: --workdir is required")
 		return 2
 	}
-	if *prompt == "" && *jiraKey == "" {
-		fmt.Fprintln(os.Stderr, "error: --prompt or --jira is required")
+	if *prompt == "" && *jiraKey == "" && *bead.bead == "" {
+		fmt.Fprintln(os.Stderr, "error: --prompt, --jira or --bead is required")
 		return 2
 	}
 	// Rejected rather than ignored, the rule `queue add --file` established:
@@ -113,7 +117,12 @@ func runFlowStart(ctx context.Context, args []string) int {
 	}
 	tctx, cancel := withTimeout(ctx)
 	defer cancel()
+	if code := bead.checkOwner(tctx, beadResolverFor(c), *workdir); code != 0 {
+		return code
+	}
 
+	// With --bead the goal is the daemon's to build, so --prompt travels
+	// as it is and becomes the extra instructions.
 	issueTitle, goal, err := resolveFlowGoal(tctx, c.JiraGetIssue, *jiraKey, *prompt)
 	if err != nil {
 		return die(err)
@@ -126,6 +135,8 @@ func runFlowStart(ctx context.Context, args []string) int {
 	f, err := c.FlowStart(tctx, api.FlowStartRequest{
 		Title:          flowTitle,
 		IssueKey:       *jiraKey,
+		BeadID:         *bead.bead,
+		Project:        *bead.project,
 		Goal:           goal,
 		ReviewGoal:     *reviewPrompt,
 		WorkDir:        *workdir,
@@ -148,6 +159,7 @@ func runFlowStart(ctx context.Context, args []string) int {
 	if f.IssueKey != "" {
 		md += fmt.Sprintf("Jira: %s  \n", f.IssueKey)
 	}
+	md += fmtBeadLine(f.BeadID, f.BeadsDir)
 	md += fmt.Sprintf("State: `%s`  \nQueue: `%s`  \nWorkdir: `%s`  \nMax rounds: %d  \n",
 		f.State, f.QueueID, f.WorkDir, f.MaxRounds)
 	if f.EnablePlanning {
@@ -177,10 +189,7 @@ func resolveFlowGoal(ctx context.Context, fetch jiraIssueFetcher, jiraKey, expli
 		return "", "", fmt.Errorf("fetching jira issue %s: %w", jiraKey, err)
 	}
 	title, goal = flow.GoalFromIssue(issue)
-	if explicitPrompt != "" {
-		goal = strings.TrimSpace(goal) + "\n\n## Additional instructions\n\n" + explicitPrompt
-	}
-	return title, goal, nil
+	return title, flow.AppendInstructions(goal, explicitPrompt), nil
 }
 
 // runFlowContinue gives a flow that finished unaccepted more rounds against

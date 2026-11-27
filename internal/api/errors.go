@@ -22,6 +22,10 @@ const (
 	ErrCodeCanceled           = "CANCELED"
 	ErrCodeBadRequest         = "BAD_REQUEST"
 	ErrCodeInternal           = "INTERNAL"
+
+	ErrCodeBeadsNotInstalled   = "BEADS_NOT_INSTALLED"
+	ErrCodeBeadsNotInitialized = "BEADS_NOT_INITIALIZED"
+	ErrCodeBeadsFailed         = "BEADS_FAILED"
 )
 
 // StatusClosedRequest is the non-standard 499 "Client Closed Request" status
@@ -45,6 +49,10 @@ var ErrCodeStatus = map[string]int{
 	ErrCodeCanceled:           StatusClosedRequest,
 	ErrCodeBadRequest:         http.StatusBadRequest,
 	ErrCodeInternal:           http.StatusInternalServerError,
+
+	ErrCodeBeadsNotInstalled:   http.StatusServiceUnavailable,
+	ErrCodeBeadsNotInitialized: http.StatusConflict,
+	ErrCodeBeadsFailed:         http.StatusBadGateway,
 }
 
 // HTTPStatusForCode returns the HTTP status that should accompany a given

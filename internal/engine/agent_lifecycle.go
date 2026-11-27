@@ -24,7 +24,7 @@ func (a *Agent) start() error {
 	args = append(args, a.mcpArgs()...)
 	a.cmd = exec.Command(binary, args...)
 	a.cmd.Dir = a.WorkDir
-	a.cmd.Env = a.backend.Env()
+	a.cmd.Env = agentEnv(a.backend, a.extraEnv)
 
 	var err error
 	a.stdin, err = a.cmd.StdinPipe()
@@ -96,6 +96,13 @@ func (a *Agent) start() error {
 	}()
 
 	return nil
+}
+
+// agentEnv is the environment of an agent's subprocess: the backend's, then
+// the agent's own variables. The last value of a name wins (os/exec).
+func agentEnv(backend Backend, extra []string) []string {
+	env := backend.Env()
+	return append(env[:len(env):len(env)], extra...)
 }
 
 // buildTask prepends any context file contents to the agent's task string.

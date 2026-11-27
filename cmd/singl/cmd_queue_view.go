@@ -242,6 +242,10 @@ func taskStates(values []string) []api.TaskState {
 // taskLabel is the short human handle for a task: its title, or the first
 // line of its prompt when it has none.
 func taskLabel(t api.Task) string {
+	return withBeadTag(taskTitle(t), t.BeadID)
+}
+
+func taskTitle(t api.Task) string {
 	if t.Title != "" {
 		return t.Title
 	}
@@ -262,6 +266,7 @@ func fmtTask(t api.Task) string {
 	if t.Title != "" {
 		s += fmt.Sprintf("Title: %s  \n", t.Title)
 	}
+	s += fmtBeadLine(t.BeadID, t.BeadsDir)
 	if len(t.DependsOn) > 0 {
 		s += fmt.Sprintf("After: `%s`  \n", strings.Join(t.DependsOn, "`, `"))
 	}

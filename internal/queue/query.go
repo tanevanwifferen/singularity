@@ -8,6 +8,23 @@ import (
 // Read paths. Every one of these returns copies, never the pointers the
 // scheduler mutates.
 
+// MarkBeadSynced records that the bead lifecycle has reported the outcome
+// sig for a task, and persists it.
+func (m *Manager) MarkBeadSynced(taskID, sig string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[taskID]
+	if !ok {
+		return ErrNotFound
+	}
+	t.BeadSynced = sig
+	if q := m.queues[t.QueueID]; q != nil {
+		q.dirty = true
+	}
+	m.flushLocked()
+	return nil
+}
+
 // Get returns one task by ID.
 func (m *Manager) Get(taskID string) (Task, error) {
 	m.mu.Lock()

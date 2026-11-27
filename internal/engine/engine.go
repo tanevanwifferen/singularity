@@ -44,6 +44,11 @@ type AgentOptions struct {
 	// Used when the caller comes from a CLI/HTTP path that carries strings.
 	// Ignored when Backend is non-nil.
 	BackendName string
+	// ExtraEnv holds NAME=value pairs the agent's session gets on top of
+	// the backend's environment; they win over inherited ones. The daemon
+	// uses it to point bd at the right beads database. Engine-internal,
+	// like PromptLogNote.
+	ExtraEnv []string
 }
 
 // Engine manages a pool of coding-agent subprocesses

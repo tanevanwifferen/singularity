@@ -1,6 +1,6 @@
 ---
 name: singularity
-description: Interact with the singularity git daemon via the `singl` CLI. Use when spawning or managing AI agents in git worktrees/workflows, checking repo/branch/diff state, creating MRs, working with Jira issues, or orchestrating multi-repo project operations. Requires the singularity daemon (auto-spawns if not running).
+description: Interact with the singularity git daemon via the `singl` CLI. Use when spawning or managing AI agents in git worktrees/workflows, checking repo/branch/diff state, creating MRs, working with Jira or beads issues, or orchestrating multi-repo project operations. Requires the singularity daemon (auto-spawns if not running).
 ---
 
 # Singularity skill
@@ -77,6 +77,11 @@ version changes:
   a committed diff also goes to an agent or flow, not into your editor.
 - Every working-tree change goes through an agent; your own hands are for
   pushing, MRs, read-only inspection and diff review.
+- Address beads by project: always pass `--project <handle>` (or `--repo <abs
+  path>`) to every `singl beads` verb and to `flow start --bead` / `queue add
+  --bead`; never rely on cwd, never `cd` to run a beads command, and never run
+  raw `bd` yourself (it is for spawned agents in their own worktree) — one
+  orchestrator drives many projects, and its cwd says nothing about which one.
 
 ## Step 3 — if the primer is wrong
 

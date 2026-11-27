@@ -1,6 +1,6 @@
 # Git Frontend
 
-A TUI-based git operations center built in Go with a server-client architecture. Combines multi-repo project management, an embedded Claude Code agent orchestrator with smart LLM routing, and Jira integration into a single terminal interface.
+A TUI-based git operations center built in Go with a server-client architecture. Combines multi-repo project management, an embedded Claude Code agent orchestrator with smart LLM routing, and Jira and beads integration into a single terminal interface.
 
 ## Quick Start
 
@@ -115,6 +115,17 @@ A built-in Jira client (`g,j` in the TUI) connects to Jira Cloud or Server/Data 
 - **Dual auth** — email + API token for Cloud, PAT for Server/Data Center
 - **REST API v2/v3** — supports both Jira API versions
 
+### Beads Integration
+
+[beads](https://github.com/steveyegge/beads) (`bd`) is an issue tracker for coding agents, kept in a repository's `.beads/`. Singularity uses it automatically wherever it finds it. No setting turns it on.
+
+- **Per project** — a project's beads are the `.beads` of its root directory if there is one, else the `.beads` of each of its repos (each issue then names its repo). A worktree always means its main repository. Each project is `ready`, `not_initialized` or `not_installed`, as shown by `singl beads status`, `singl project status|info` and `singl prime`
+- **CLI** — `singl beads list|ready|show|create|update|close|comment|dep|status|install|init`, addressed with `--project <handle>` or `--repo <path>`
+- **Issue-driven work** — `singl flow start --bead <id>` and `singl queue add --bead <id>` build the task from the issue and set it in progress. The daemon closes it with the commit hash once the work is accepted and committed, or comments on it if the work ends any other way
+- **Agents** — agents spawned for flows and queued tasks in a ready repository are told about beads and get `BEADS_DIR` set
+- **TUI view** — the selected project's issues, with ready ones marked, a detail pane and an open/ready/all filter (`g,i`; also `F8` in repo mode or `F9` in project mode when ready). `v` opens the [beads viewer](https://github.com/Dicklesworthstone/beads_viewer) (`bv`)
+- **Nothing is installed unasked** — `singl beads install [--viewer]` and `singl beads init` print a plan, and `--run` executes it. The TUI asks for confirmation and shows the exact command
+
 ### Daemon / TUI Architecture
 
 Singularity is split into a long-lived daemon (`singularity daemon`) that
@@ -152,6 +163,7 @@ mode requires bearer-token authentication — generate the token with
 | Log | `F4` | Scrollable commit log with author/message filtering |
 | Agents | `F5` | Split-pane agent console with live streaming output |
 | Config | `F6` | Settings management |
+| Beads | `F8` / `g,i` | Beads issues of the repo; has the F-key only when beads are ready |
 
 **Git operations submenu** (press `g`):
 
@@ -165,6 +177,7 @@ mode requires bearer-token authentication — generate the token with
 | Pipeline | `g,p` | CI/CD status for GitHub Actions and GitLab CI |
 | Create PR | `g,c` | MR/PR creation with forge auto-detection |
 | Jira | `g,j` | Jira issue browser |
+| Beads | `g,i` | Beads issues, install and initialise |
 
 ### Project Mode (F1–F3)
 
@@ -173,6 +186,7 @@ mode requires bearer-token authentication — generate the token with
 | Project | `F1` | Cross-repo dashboard with expandable branch tree |
 | Workflows | `F2` | Feature workflows: multi-repo worktrees, push, MR, agents |
 | Agents | `F3` | Agent console with cross-repo context injection |
+| Beads | `F9` / `g,i` | The selected project's beads issues; has the F-key only when beads are ready |
 
 ## Navigation
 

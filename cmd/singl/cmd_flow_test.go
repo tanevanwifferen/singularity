@@ -168,8 +168,8 @@ func TestComposeFlowOptsRoutingPrecedence(t *testing.T) {
 			[]string{"--model", "sonnet", "--effort", "high"},
 			api.TaskOptions{Model: "sonnet", Effort: "high"}, "opus", "", false, false},
 		// An effort alone is the exact shape RouteEnabled documents. The
-		// reviewer's model defaults to sonnet, so the inherited effort leaves
-		// that step fully pinned.
+		// reviewer inherits it on top of its default sonnet model, so that step
+		// has both pinned and nothing left to route.
 		{"effort alone is a pin, not a routing request",
 			[]string{"--effort", "medium"}, api.TaskOptions{Effort: "medium"}, "", "", true, false},
 		{"--no-smart-route wins over everything",

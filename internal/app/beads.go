@@ -1,0 +1,64 @@
+package app
+
+// How the Beads view sits in the app. It is always registered, under the
+// Git submenu ('g', 'i') so that installing and initialising stay
+// reachable. When the selected project's beads turn out to be ready it is
+// given an F-key and a tab like any other view. The probe runs in the
+// background so building the router never waits for it.
+
+import (
+	"path/filepath"
+
+	"gitlab.com/tanevanwifferen1/singularity/internal/app/views"
+	"gitlab.com/tanevanwifferen1/singularity/internal/service"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+const beadsViewName = "Beads"
+
+// registerBeadsView registers the view for what the router is about: the
+// selected project in project mode, else the repository. tabKey is the
+// F-key it gets once its beads are ready.
+func (m *Model) registerBeadsView(router *Router, repoPath, tabKey string) {
+	target := service.BeadsTarget{Repo: repoPath}
+	name := filepath.Base(repoPath)
+	var repos []views.BeadsRepo
+	if m.projectMode && m.proj != nil {
+		if handle := m.activeHandle(); handle != "" {
+			target = service.BeadsTarget{Project: handle}
+			name = m.proj.Name
+			for _, r := range m.proj.Repos {
+				repos = append(repos, views.BeadsRepo{Name: r.Name, Path: r.Path})
+			}
+		}
+	}
+	router.Register(beadsViewName, views.NewBeadsView(target, name, repos))
+	router.submenuViews[beadsViewName] = true
+	router.pendingTabs[beadsViewName] = tabKey
+}
+
+func (m *Model) getBeadsView() *views.BeadsView {
+	if m.router == nil {
+		return nil
+	}
+	bv, _ := m.router.GetView(beadsViewName).(*views.BeadsView)
+	return bv
+}
+
+// beadsProbeCmd asks whether the current router's beads are ready.
+func (m *Model) beadsProbeCmd() tea.Cmd {
+	if bv := m.getBeadsView(); bv != nil {
+		return bv.ProbeCmd()
+	}
+	return nil
+}
+
+// handleBeadsReadyMsg makes the Beads view a first-class view. A message
+// from the view of a previously selected project changes nothing.
+func (m Model) handleBeadsReadyMsg(msg views.BeadsReadyMsg) (tea.Model, tea.Cmd) {
+	if bv := m.getBeadsView(); bv != nil && bv.ID() == msg.View {
+		m.router.PromoteToTab(beadsViewName)
+	}
+	return m, nil
+}

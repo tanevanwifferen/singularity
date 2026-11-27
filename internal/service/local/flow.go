@@ -3,9 +3,11 @@ package local
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/engine"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
+	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
 
@@ -24,8 +26,11 @@ import (
 // ID and nothing more. This layer already owns an engine, so the join
 // happens here — exactly where flow/tree.go's comment says it should.
 type localFlowService struct {
-	mgr *flow.Manager
-	eng *engine.Engine
+	mgr   *flow.Manager
+	eng   *engine.Engine
+	beads *localBeadsService
+	// queue is read to see whether a flow's commit step has finished.
+	queue *queue.Manager
 }
 
 // Start validates a request and records a new flow.
@@ -35,6 +40,9 @@ func (s *localFlowService) Start(ctx context.Context, req service.FlowStartReque
 	}
 	if s.mgr == nil {
 		return nil, service.ErrUnavailable
+	}
+	if req.BeadID != "" {
+		return s.startFromBead(ctx, req)
 	}
 	f, err := s.mgr.Start(req)
 	if err != nil {
@@ -124,7 +132,30 @@ func (s *localFlowService) Remove(ctx context.Context, flowID string) error {
 	if s.mgr == nil {
 		return service.ErrUnavailable
 	}
+	if err := s.beadSettled(flowID); err != nil {
+		return err
+	}
 	return mapFlowErr(s.mgr.Remove(flowID))
+}
+
+// beadSettled refuses to forget an accepted flow whose bead still waits for
+// the commit step: the flow's record is what the bead lifecycle works from,
+// so removing it now would leave the bead in_progress for good.
+func (s *localFlowService) beadSettled(flowID string) error {
+	if s.queue == nil {
+		return nil
+	}
+	f, err := s.mgr.Get(flowID)
+	if err != nil || f.BeadID == "" || f.State != flow.StateAccepted || f.CommitTaskID == "" {
+		return nil // Remove reports an unknown flow itself
+	}
+	commit, err := s.queue.Get(f.CommitTaskID)
+	if err != nil || commit.State.Terminal() {
+		return nil
+	}
+	return errFromSentinel{sentinel: service.ErrConflict, original: fmt.Errorf(
+		"flow %s: bead %s is closed once its commit task %s finishes, and it is still %s; wait for it (singl queue wait --queue %s)",
+		flowID, f.BeadID, commit.ID, commit.State, f.QueueID)}
 }
 
 // RetryStep re-runs one step of the flow's tree, including one already done.

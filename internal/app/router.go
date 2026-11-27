@@ -76,6 +76,8 @@ type Router struct {
 	submenuKeys []string // ordered list of submenu trigger keys
 	// Set of view names that live inside a submenu (not shown in main tab bar)
 	submenuViews map[string]bool
+	// Shortcut keys a submenu view gets if it is promoted to a tab
+	pendingTabs map[string]string
 
 	// Cached available dimensions for views
 	viewWidth  int
@@ -125,6 +127,7 @@ func NewRouter(initial View, name string) *Router {
 		keyToView:    make(map[string]string),
 		submenus:     make(map[string]*components.Submenu),
 		submenuViews: make(map[string]bool),
+		pendingTabs:  make(map[string]string),
 		activeName:   name,
 		active:       initial,
 	}
@@ -159,6 +162,20 @@ func (r *Router) RegisterSubmenu(triggerKey string, title string, items []compon
 	for _, item := range items {
 		r.submenuViews[item.ViewName] = true
 	}
+}
+
+// PromoteToTab moves a submenu view that has a pending shortcut key into the
+// tab bar and gives it that key. It stays listed in its submenu. A view
+// without a pending key is left where it is.
+func (r *Router) PromoteToTab(name string) {
+	key, ok := r.pendingTabs[name]
+	if !ok {
+		return
+	}
+	delete(r.pendingTabs, name)
+	delete(r.submenuViews, name)
+	r.viewKeys[name] = key
+	r.keyToView[key] = name
 }
 
 // TopLevelViewNames returns view names that are NOT inside a submenu.

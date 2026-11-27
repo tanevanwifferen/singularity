@@ -31,4 +31,5 @@ type Services struct {
 	Queue    QueueService
 	Flow     FlowService
 	Jira     JiraService
+	Beads    BeadsService
 }

@@ -29,6 +29,9 @@ func TestMapErrorEveryCode(t *testing.T) {
 		{api.ErrCodeUnavailable, service.ErrUnavailable},
 		{api.ErrCodeCanceled, service.ErrCanceled},
 		{api.ErrCodeBadRequest, service.ErrInvalidRequest},
+		{api.ErrCodeBeadsNotInstalled, service.ErrBeadsNotInstalled},
+		{api.ErrCodeBeadsNotInitialized, service.ErrBeadsNotInitialized},
+		{api.ErrCodeBeadsFailed, service.ErrBeadsFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.code, func(t *testing.T) {
@@ -64,6 +67,7 @@ func TestMapErrorInternalAndUnknown(t *testing.T) {
 			service.ErrAgentLimit, service.ErrNoForge, service.ErrRebaseInProgress,
 			service.ErrNoRebaseInProgress, service.ErrPermissionDenied,
 			service.ErrUnavailable, service.ErrCanceled, service.ErrInvalidRequest,
+			service.ErrBeadsNotInstalled, service.ErrBeadsNotInitialized, service.ErrBeadsFailed,
 		} {
 			if errors.Is(err, s) {
 				t.Errorf("code=%q accidentally matched sentinel %v", code, s)

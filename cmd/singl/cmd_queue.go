@@ -75,12 +75,16 @@ type batchFile struct {
 type batchTask struct {
 	// Name is a file-local alias other tasks reference in After; the
 	// daemon resolves it to the assigned task ID at submit time.
-	Name       string          `json:"name,omitempty"`
-	Queue      string          `json:"queue,omitempty"`
-	Title      string          `json:"title,omitempty"`
-	WorkDir    string          `json:"workdir,omitempty"`
-	WorkDirAlt string          `json:"work_dir,omitempty"`
-	Prompt     string          `json:"prompt"`
+	Name       string `json:"name,omitempty"`
+	Queue      string `json:"queue,omitempty"`
+	Title      string `json:"title,omitempty"`
+	WorkDir    string `json:"workdir,omitempty"`
+	WorkDirAlt string `json:"work_dir,omitempty"`
+	Prompt     string `json:"prompt"`
+	// BeadID builds the task from a beads issue, with Prompt as extra
+	// instructions; Project is checked against the work dir's project.
+	BeadID     string          `json:"bead_id,omitempty"`
+	Project    string          `json:"project,omitempty"`
 	After      []string        `json:"after,omitempty"`
 	Opts       api.TaskOptions `json:"opts,omitempty"`
 	Priority   int             `json:"priority,omitempty"`
@@ -117,8 +121,8 @@ func parseBatchFile(data []byte) ([]api.TaskSpec, error) {
 		if workDir == "" {
 			workDir = t.WorkDirAlt
 		}
-		if t.Prompt == "" || workDir == "" {
-			return nil, fmt.Errorf("%s: prompt and workdir are required", where)
+		if (t.Prompt == "" && t.BeadID == "") || workDir == "" {
+			return nil, fmt.Errorf("%s: prompt and workdir are required (bead_id may stand in for prompt)", where)
 		}
 		queueID := t.Queue
 		if queueID == "" {
@@ -139,6 +143,8 @@ func parseBatchFile(data []byte) ([]api.TaskSpec, error) {
 			Priority:   t.Priority,
 			MaxRetries: t.MaxRetries,
 			OnFailure:  policy,
+			BeadID:     t.BeadID,
+			Project:    t.Project,
 		})
 	}
 	return specs, nil
@@ -161,7 +167,7 @@ func runQueueAdd(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("queue-add", flag.ContinueOnError)
 	file := fs.String("file", "", "submit a whole DAG from a JSON file (mutually exclusive with every per-task flag except --queue)")
 	workdir := fs.String("workdir", "", "working directory for the task (required without --file)")
-	prompt := fs.String("prompt", "", "task prompt (required without --file)")
+	prompt := fs.String("prompt", "", "task prompt (required without --file, unless --bead is given; with --bead, extra instructions)")
 	title := fs.String("title", "", "short label, also used as the agent's summary")
 	queueID := fs.String("queue", "", "queue to add to (default: a queue created for this submission)")
 	var after idListFlag
@@ -182,6 +188,7 @@ func runQueueAdd(ctx context.Context, args []string) int {
 	maxRetries := fs.Int("max-retries", 0, "retry the task N times before failing it")
 	onFailure := fs.String("on-failure", "", "what happens to dependents when this task fails: block|continue|abort-queue (default block)")
 	priority := fs.Int("priority", 0, "dispatch order among ready tasks; higher goes first")
+	bead := addBeadFlags(fs)
 	if code, done := parseArgs(fs, args); done {
 		return code
 	}
@@ -216,8 +223,16 @@ func runQueueAdd(ctx context.Context, args []string) int {
 			}
 		}
 	} else {
-		if *workdir == "" || *prompt == "" {
-			fmt.Fprintln(os.Stderr, "error: --workdir and --prompt are required (or use --file)")
+		if msg := bead.usage(false); msg != "" {
+			fmt.Fprintln(os.Stderr, "error: "+msg)
+			return 2
+		}
+		if *bead.bead != "" && *useWorktree {
+			fmt.Fprintln(os.Stderr, "error: --bead cannot be combined with --use-worktree: create a worktree first and pass it as --workdir")
+			return 2
+		}
+		if *workdir == "" || (*prompt == "" && *bead.bead == "") {
+			fmt.Fprintln(os.Stderr, "error: --workdir and --prompt (or --bead) are required (or use --file)")
 			return 2
 		}
 		policy, err := parseFailurePolicy(*onFailure)
@@ -244,6 +259,8 @@ func runQueueAdd(ctx context.Context, args []string) int {
 			Priority:   *priority,
 			MaxRetries: *maxRetries,
 			OnFailure:  policy,
+			BeadID:     *bead.bead,
+			Project:    *bead.project,
 		}}
 	}
 
@@ -253,6 +270,11 @@ func runQueueAdd(ctx context.Context, args []string) int {
 	}
 	tctx, cancel := withTimeout(ctx)
 	defer cancel()
+	if *file == "" {
+		if code := bead.checkOwner(tctx, beadResolverFor(c), *workdir); code != 0 {
+			return code
+		}
+	}
 	tasks, err := c.QueueAdd(tctx, specs)
 	if err != nil {
 		return die(err)

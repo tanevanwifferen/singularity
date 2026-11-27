@@ -107,7 +107,8 @@ type Agent struct {
 	allowedTools  []string
 	maxTurns      int
 	contextFiles  []string
-	promptLogNote string // logged instead of the full task (see AgentOptions.PromptLogNote)
+	extraEnv      []string // see AgentOptions.ExtraEnv
+	promptLogNote string   // logged instead of the full task (see AgentOptions.PromptLogNote)
 
 	// Cost tracking (populated from BackendResult event)
 	TotalCostUSD float64 `json:"total_cost_usd,omitempty"`
@@ -190,6 +191,7 @@ func newAgent(id, workDir, task string, opts AgentOptions, backend Backend) *Age
 		allowedTools:  opts.AllowedTools,
 		maxTurns:      opts.MaxTurns,
 		contextFiles:  opts.ContextFiles,
+		extraEnv:      opts.ExtraEnv,
 		promptLogNote: opts.PromptLogNote,
 		useWorktree:   opts.UseWorktree,
 	}

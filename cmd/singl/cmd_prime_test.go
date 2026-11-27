@@ -3,6 +3,9 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"gitlab.com/tanevanwifferen1/singularity/internal/api"
+	"gitlab.com/tanevanwifferen1/singularity/internal/beads"
 )
 
 // TestPrimeGuideCoversDispatcher guards against the primer drifting away from
@@ -13,7 +16,7 @@ func TestPrimeGuideCoversDispatcher(t *testing.T) {
 	nouns := []string{
 		"status", "workflows", "agents", "branches", "repos", "stash", "sync",
 		"pipeline", "project", "diff", "commit", "mr", "rebase", "forge", "jira",
-		"queue", "questions",
+		"queue", "questions", "beads",
 	}
 	for _, noun := range nouns {
 		if !strings.Contains(primeGuide, "`"+noun+"`") {
@@ -166,5 +169,90 @@ func TestFmtPrimeDebug(t *testing.T) {
 	}
 	if fmtPrimeDebug(nil) == "" {
 		t.Error("debug primer must render even with no live snapshot")
+	}
+}
+
+// The orchestrator contract for beads: address the project explicitly.
+func TestPrimeGuideTeachesBeadsByProject(t *testing.T) {
+	for _, want := range []string{
+		"singl --json beads ready --project",
+		"flow start --project",
+		"--bead",
+		"never run raw `bd` yourself",
+		"never `cd`",
+		"one orchestrator drives many projects at once",
+		"resolved_from",
+		"beads_dir",
+		beadsRulesMarker,
+	} {
+		if !strings.Contains(primeGuide, want) {
+			t.Errorf("primer missing %q", want)
+		}
+	}
+	// The rule has to be among the orchestration rules too, not only in
+	// the beads section.
+	_, rules, ok := strings.Cut(primeGuide, "## Orchestration rules")
+	rules, _, _ = strings.Cut(rules, "## Known gaps")
+	if !ok || !strings.Contains(rules, "never run raw `bd` yourself") || !strings.Contains(rules, beadsRulesMarker) {
+		t.Errorf("orchestration rules lack the beads rule or its marker:\n%s", rules)
+	}
+	for _, verb := range []string{"list", "ready", "show", "create", "update", "close", "comment", "dep", "status", "install", "init"} {
+		if !strings.Contains(nounUsage["beads"], "\n  "+verb) {
+			t.Errorf("beads usage lacks %q", verb)
+		}
+	}
+}
+
+func beadsStates() []api.BeadsProjectState {
+	return []api.BeadsProjectState{
+		{Project: "proj-a", State: beads.StateReady, Prefix: "a", Counts: &beads.Counts{Open: 4, Ready: 2, InProgress: 1}},
+		{Project: "proj-b", State: beads.StateNotInitialized},
+		{Project: "proj-c", State: beads.StateNotInstalled},
+	}
+}
+
+// Every configured project is listed with its handle and state.
+func TestFmtPrimeLiveBeads(t *testing.T) {
+	got := fmtPrimeLive(&primeLive{Reachable: true, Beads: beadsStates()})
+	for _, want := range []string{
+		"### Beads",
+		"`proj-a` — `ready` — prefix `a` — 4 open, 2 ready, 1 in progress",
+		"`proj-b` — `not_initialized` — `singl beads init --project proj-b --run`",
+		"`proj-c` — `not_installed` — `singl beads install`",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("live beads missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestComposePrimeGuide(t *testing.T) {
+	guide := composePrimeGuide(primeGuide, &primeLive{Beads: beadsStates()})
+	if strings.Contains(guide, beadsRulesMarker) {
+		t.Error("the marker was not replaced")
+	}
+	for _, want := range []string{
+		"**Project `proj-a` tracks its work in beads.**",
+		"singl beads ready --project proj-a",
+		"flow start --project proj-a --bead <id>",
+		"singl beads create --project proj-a",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("guide missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"Project `proj-b` tracks", "Project `proj-c` tracks"} {
+		if strings.Contains(guide, unwanted) {
+			t.Errorf("a project that is not ready got a rule: %q", unwanted)
+		}
+	}
+	// Without a ready project, or without live state, nothing is added.
+	bare := strings.Replace(primeGuide, beadsRulesMarker+"\n", "", 1)
+	for name, live := range map[string]*primeLive{
+		"no live": nil, "none ready": {Beads: beadsStates()[1:]},
+	} {
+		if got := composePrimeGuide(primeGuide, live); got != bare {
+			t.Errorf("%s: the guide changed beyond dropping the marker", name)
+		}
 	}
 }

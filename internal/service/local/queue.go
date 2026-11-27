@@ -16,7 +16,8 @@ import (
 // answers ErrUnavailable rather than panicking. That mirrors how the jira
 // and project services behave when their dependency is missing.
 type localQueueService struct {
-	mgr *queue.Manager
+	mgr   *queue.Manager
+	beads *localBeadsService
 }
 
 // Add submits a batch of task specs as one atomic unit.
@@ -27,8 +28,13 @@ func (s *localQueueService) Add(ctx context.Context, specs []service.TaskSpec) (
 	if s.mgr == nil {
 		return nil, service.ErrUnavailable
 	}
+	specs, claimed, err := s.claimBeads(ctx, specs)
+	if err != nil {
+		return nil, err
+	}
 	tasks, err := s.mgr.Add(specs)
 	if err != nil {
+		s.releaseBeads(ctx, claimed, err)
 		return nil, mapQueueErr(err)
 	}
 	return tasks, nil

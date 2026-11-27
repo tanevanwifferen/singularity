@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/api"
+	"gitlab.com/tanevanwifferen1/singularity/internal/beads"
 	"gitlab.com/tanevanwifferen1/singularity/internal/daemon"
 )
 
@@ -29,7 +30,9 @@ type primeLive struct {
 	Projects  []string               `json:"projects,omitempty"`
 	Stats     *api.EngineStats       `json:"stats,omitempty"`
 	Agents    []api.AgentSnapshotDTO `json:"agents,omitempty"`
-	Note      string                 `json:"note,omitempty"`
+	// Beads is every configured project's beads state.
+	Beads []api.BeadsProjectState `json:"beads,omitempty"`
+	Note  string                  `json:"note,omitempty"`
 }
 
 // cmdPrime handles "singl prime".
@@ -51,14 +54,15 @@ func cmdPrime(ctx context.Context, args []string) int {
 		debugMD = fmtPrimeDebug(live)
 	}
 
+	guide := composePrimeGuide(primeGuide, live)
 	if globals.json {
-		out := map[string]any{"guide": primeGuide, "live": live}
+		out := map[string]any{"guide": guide, "live": live}
 		if *debug {
 			out["debug"] = debugMD
 		}
 		return printJSON(out)
 	}
-	md := primeGuide
+	md := guide
 	if debugMD != "" {
 		md += "\n" + debugMD
 	}
@@ -113,7 +117,37 @@ func collectPrimeLive(ctx context.Context) *primeLive {
 	if agents, aerr := c.AgentList(tctx); aerr == nil {
 		live.Agents = agents
 	}
+	// Probing beads runs bd for every project, so it gets its own time.
+	bctx, bcancel := context.WithTimeout(ctx, 20*time.Second)
+	defer bcancel()
+	if states, berr := c.BeadsStates(bctx); berr == nil {
+		live.Beads = states
+	}
 	return live
+}
+
+// beadsRulesMarker is where, in the orchestration rules of the primer, the
+// rules for the projects that track work in beads go.
+const beadsRulesMarker = "<!-- beads-rules -->"
+
+// composePrimeGuide fills the beads marker: one rule naming every project
+// whose beads are ready, and nothing at all when there is none.
+func composePrimeGuide(guide string, live *primeLive) string {
+	var ready []string
+	if live != nil {
+		for _, s := range live.Beads {
+			if s.State == beads.StateReady {
+				ready = append(ready, fmt.Sprintf(
+					"- **Project `%[1]s` tracks its work in beads.** Start work from "+
+						"`singl beads ready --project %[1]s` and run it with `flow start --project %[1]s --bead <id>` "+
+						"(or `queue add --project %[1]s --bead <id>`). File new work you discover on the way with "+
+						"`singl beads create --project %[1]s`.\n", s.Project))
+			}
+		}
+	}
+	rules := strings.Join(ready, "")
+	// The marker is on a line of its own; take its newline with it.
+	return strings.Replace(guide, beadsRulesMarker+"\n", rules, 1)
 }
 
 // fmtPrimeLive renders the daemon snapshot as the primer's closing section.
@@ -138,6 +172,13 @@ func fmtPrimeLive(live *primeLive) string {
 		md += fmt.Sprintf("Agent pool: %d/%d active — %d completed, %d errored, %d killed  \n",
 			live.Stats.Active, live.Stats.MaxAgents, live.Stats.Completed,
 			live.Stats.Errored, live.Stats.Killed)
+	}
+
+	if len(live.Beads) > 0 {
+		md += "\n### Beads\n\n"
+		for _, s := range live.Beads {
+			md += "- " + fmtProjectBeads(s) + "  \n"
+		}
 	}
 
 	if len(live.Agents) == 0 {

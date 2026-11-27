@@ -34,6 +34,7 @@ func New() *service.Services {
 		Queue:    queueStub{},
 		Flow:     NewFlowStub(),
 		Jira:     jiraStub{},
+		Beads:    NewBeadsStub(),
 	}
 }
 

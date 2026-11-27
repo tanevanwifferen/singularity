@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"reflect"
 	"sort"
 	"strconv"
@@ -107,6 +106,16 @@ type StartRequest struct {
 	// caller resolved one via GoalFromIssue before calling Start. Purely
 	// informational — Start does not fetch or validate it.
 	IssueKey string `json:"issue_key,omitempty"`
+	// BeadID builds the flow from a beads issue. The service looks it up
+	// in the project that owns WorkDir, builds Goal with GoalFromBead —
+	// appending any Goal sent here as extra instructions — claims it, and
+	// fills in BeadsDir.
+	BeadID string `json:"bead_id,omitempty"`
+	// Project is only checked, and only with BeadID: when set it must own
+	// WorkDir.
+	Project string `json:"project,omitempty"`
+	// BeadsDir is set by the service and never read off the wire.
+	BeadsDir string `json:"-"`
 	// Goal is the implementer's task and is repeated verbatim to every
 	// later fixer and to the reviewer. Required.
 	Goal string `json:"goal"`
@@ -217,47 +226,14 @@ func (m *Manager) Restore() {
 // fresh flow takes. A caller that wants to block until the work is under way
 // waits on the flow's state, not on this call.
 func (m *Manager) Start(req StartRequest) (Flow, error) {
+	if err := ValidateStart(req); err != nil {
+		return Flow{}, err
+	}
 	goal := strings.TrimSpace(req.Goal)
-	if goal == "" {
-		return Flow{}, fmt.Errorf("%w: no goal supplied", ErrInvalid)
-	}
 	workDir := strings.TrimSpace(req.WorkDir)
-	if workDir == "" {
-		return Flow{}, fmt.Errorf("%w: no work_dir supplied", ErrInvalid)
-	}
-	// The directory has to exist now, not when the first agent is
-	// dispatched: a flow that starts against a missing path would error one
-	// task failure later, with the message buried in an agent's output.
-	info, err := os.Stat(workDir)
-	if err != nil {
-		return Flow{}, fmt.Errorf("%w: work_dir %s: %v", ErrInvalid, workDir, err)
-	}
-	if !info.IsDir() {
-		return Flow{}, fmt.Errorf("%w: work_dir %s is not a directory", ErrInvalid, workDir)
-	}
-
 	rounds := req.MaxRounds
 	if rounds == 0 {
 		rounds = defaultRounds
-	}
-	if rounds < 1 || rounds > maxRoundsCap {
-		return Flow{}, fmt.Errorf("%w: max_rounds must be between 1 and %d, got %d",
-			ErrInvalid, maxRoundsCap, req.MaxRounds)
-	}
-
-	// Refused rather than silently cleared, because the caller who asked
-	// for isolation would otherwise get a flow that quietly did not have
-	// it. Worktree isolation is wrong here twice over: the engine rewrites
-	// an isolated agent's WorkDir to a private checkout, so the reviewer
-	// would review a different tree than the implementer wrote, and each
-	// isolated agent merges back on its own, so a rejected round's work
-	// would already be merged (§2). Isolation is the caller's job, done
-	// before the flow starts — point the flow at a workflow's worktree.
-	if req.Opts.UseWorktree || req.ReviewOpts.UseWorktree || req.PlanOpts.UseWorktree {
-		return Flow{}, fmt.Errorf("%w: use_worktree is not supported by flows: "+
-			"every round must see the same tree, and an isolated agent both reviews a "+
-			"private checkout and merges it back independently. Create the worktree first "+
-			"and pass it as work_dir", ErrInvalid)
 	}
 
 	reviewOpts := req.ReviewOpts
@@ -279,6 +255,8 @@ func (m *Manager) Start(req StartRequest) (Flow, error) {
 		QueueID:        "flow-" + id,
 		Title:          strings.TrimSpace(req.Title),
 		IssueKey:       strings.TrimSpace(req.IssueKey),
+		BeadID:         strings.TrimSpace(req.BeadID),
+		BeadsDir:       req.BeadsDir,
 		Goal:           goal,
 		ReviewGoal:     strings.TrimSpace(req.ReviewGoal),
 		WorkDir:        workDir,

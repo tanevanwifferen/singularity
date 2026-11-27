@@ -302,12 +302,18 @@ func (m *Manager) settleRound(snap *Flow, cur *Round, round RoundState, v *Verdi
 		if flowState != StateRunning {
 			finishLocked(f, flowState, errText, now)
 		}
+		// An accept's orphan candidate is its commit task: once the
+		// transition lands it is the flow's, so remember which it is.
+		if flowState == StateAccepted && len(orphans) > 0 {
+			f.CommitTaskID = orphans[0].ID
+		}
 		return true
 	}, orphans)
 }
 
 // submitCommitTask fires the one-off commit step the moment a round's verdict
-// is accept — see CommitPrompt for why one is needed at all. It is
+// is accept — see CommitPrompt for why one is needed at all. Its ID is kept
+// as CommitTaskID, though it is not a step of the flow. It is
 // fire-and-forget on purpose: the flow's own outcome is the review's, already
 // decided, and a commit task that fails or never runs (the daemon dying
 // before this pass persists, m.queue being nil, Add itself erroring) does not

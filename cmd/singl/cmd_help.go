@@ -47,6 +47,29 @@ func nounHelp(noun, verb string) int {
 // nounUsage maps each noun to its verb + flag reference. Every verb also
 // answers `--help` itself (via its flag set) with the same flag list.
 var nounUsage = map[string]string{
+	"beads": `Usage: singl beads <verb> [--project <handle> | --repo <path>] [flags]
+
+Verbs:
+  list     [--status S] [--priority P] [--label L ...] [--assignee A] [--limit N]
+  ready    [--label L ...] [--assignee A] [--limit N]    issues with no open blocker
+  show     --id <id>                                     one issue with dependencies and comments
+  create   --title T [--description D] [--type bug|feature|task|epic|chore] [--priority 0-4]
+           [--labels a,b] [--deps id,type:id] [--repo-name R]
+  update   --id <id> [--status S] [--priority P] [--assignee A] [--title T] [--description D]
+  close    --id <id> [--reason R] [--force]
+  comment  --id <id> --body <text>
+  dep add     --id <id> --on <id> [--type blocks]
+  dep remove  --id <id> --on <id>
+  status                                                 state, bd/bv versions, workspaces, counts
+  install  [--viewer] [--run]                            print how to install bd (or bv) on this host;
+                                                         --run executes it
+  init     [--prefix P] [--run]                          print the bd init plan; --run executes it
+
+Pass --project (or --repo) to every verb. Without either, the project of the
+cwd's git root is used, which is meant for humans: a script or agent gets a
+warning on stderr. Every answer names the project and the beads directory it
+used (--json: project, beads_dir, resolved_from).
+`,
 	"agents": `Usage: singl agents <verb> [flags]
 
 Verbs:
@@ -93,6 +116,11 @@ Verbs:
             [--use-worktree] [--context-file P ...] [--allowed-tools a,b]
             [--max-retries N] [--on-failure block|continue|abort-queue] [--priority N]
             [--smart-route[=bool]] [--no-smart-route]
+  add       --workdir <dir> --bead <id> [--project <handle> | --repo <path>] [--prompt <extra>] [...]
+                                                       task built from a beads issue, which is
+                                                       claimed now, closed when the task succeeds
+                                                       and commented on when it does not
+                                                       (not with --use-worktree)
             Smart routing is on by default, same as agents spawn; in a
             --file document set "smart_route": false per task to opt out.
   add       --file <tasks.json>                        submit a whole DAG in one call
@@ -124,7 +152,8 @@ It owns the queue "flow-<id>", so "queue list --queue flow-<id>" shows its
 tasks and "agents output --id <agent>" shows a step's transcript.
 
 Verbs:
-  start   --workdir <dir> (--prompt <goal> | --jira <issue-key>) [--review-prompt <text>]
+  start   --workdir <dir> (--prompt <goal> | --jira <issue-key> | --bead <id>) [--review-prompt <text>]
+          [--project <handle> | --repo <path>]   (with --bead only)
           [--max-rounds N] [--title T]
           [--model M] [--effort low|medium|high] [--timeout SECS] [--backend claude|pi|herdr]
           [--context-file P ...] [--allowed-tools a,b]
@@ -134,6 +163,13 @@ Verbs:
           title from its summary and description; --prompt is required
           without it, and given alongside it is appended as extra
           instructions rather than replacing the issue's own text.
+          --bead works the same way for a beads issue, except that the daemon
+          builds the goal: it looks the bead up in the project that owns
+          --workdir, sets it in_progress, closes it with the commit hash once
+          the flow is accepted and its commit step is done, and comments on it
+          if the flow ends rejected, errored or cancelled. Pass --project; a
+          project that does not own --workdir is a usage error. --bead and
+          --jira are mutually exclusive.
           Reviewer options default to the work options; --reviewer-* overrides
           only what it names. Smart routing is on by default, same as queue add,
           and is resolved separately for the work and the review step.

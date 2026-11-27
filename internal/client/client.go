@@ -322,6 +322,12 @@ func mapError(code, msg string) error {
 		msg = code
 	}
 	switch code {
+	case api.ErrCodeBeadsNotInstalled:
+		return sentinelErr{msg, service.ErrBeadsNotInstalled}
+	case api.ErrCodeBeadsNotInitialized:
+		return sentinelErr{msg, service.ErrBeadsNotInitialized}
+	case api.ErrCodeBeadsFailed:
+		return sentinelErr{msg, service.ErrBeadsFailed}
 	case api.ErrCodeMRAlreadyExists:
 		return sentinelErr{msg, service.ErrMRAlreadyExists}
 	case api.ErrCodeNotFound:

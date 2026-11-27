@@ -44,7 +44,7 @@ import (
 // Refused, also as ErrNotRetryable, when taskID's task is not terminal — the
 // caller should wait or cancel, not get a step swapped out from under a live
 // agent — or when any OTHER task in the flow's queue is not terminal either,
-// recorded on the flow or not (the commit task an accept fires is not; see
+// a step of the flow or not (the commit task an accept fires is not; see
 // requireQuiescent). Every round of a flow runs in the same WorkDir with
 // worktree isolation forced off (rounds.go submitRound), so a live task
 // anywhere else in the flow is exactly the hazard a retried step must not
@@ -152,10 +152,10 @@ func (m *Manager) locateStep(flowID, taskID string) (snap Flow, which string, ro
 // may: every task in the flow's queue must be terminal, taskID included.
 //
 // It asks the queue for the flow's whole queue rather than walking
-// recordedTaskIDs, because the record is not the full set of agents the
+// recordedTaskIDs, because those are not the full set of agents the
 // flow puts in its WorkDir. The commit task an accept fires
-// (submitCommitTask) is deliberately unrecorded — fire-and-forget, the
-// accept already decided — yet it runs in the same tree, and RetryStep is
+// (submitCommitTask) is deliberately not one of them — fire-and-forget, the
+// accept already decided; only its ID is kept, as CommitTaskID — yet it runs in the same tree, and RetryStep is
 // the one operation that acts on an accepted flow (Continue refuses one):
 // the TUI shows the round done the instant its verdict lands, while the
 // commit agent may still be running. Anything else an operator queued
@@ -330,6 +330,9 @@ func reviveIfTerminal(f *Flow) {
 	f.State = StateRunning
 	f.Error = ""
 	f.EndedAt = nil
+	// The commit step of the earlier accept says nothing about how the
+	// revived flow ends.
+	f.CommitTaskID = ""
 }
 
 // applyRetry is apply's counterpart for a retry: the same re-lock,

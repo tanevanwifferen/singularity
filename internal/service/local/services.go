@@ -36,6 +36,8 @@ import (
 func New(eng *engine.Engine, projectLoader *project.Loader, jiraCfg config.JiraConfig, taskQueue *queue.Manager, flowMgr *flow.Manager) *service.Services {
 	agentSvc := &localAgentService{eng: eng}
 	projSvc := newProjectService(projectLoader, agentSvc)
+	beadsSvc := newBeadsService(projSvc)
+	projSvc.beads = beadsSvc
 	return &service.Services{
 		Repo:     &localRepoService{},
 		Branch:   &localBranchService{},
@@ -51,9 +53,10 @@ func New(eng *engine.Engine, projectLoader *project.Loader, jiraCfg config.JiraC
 		Project:  projSvc,
 		Agent:    agentSvc,
 		Question: &localQuestionService{eng: eng},
-		Queue:    &localQueueService{mgr: taskQueue},
-		Flow:     &localFlowService{mgr: flowMgr, eng: eng},
+		Queue:    &localQueueService{mgr: taskQueue, beads: beadsSvc},
+		Flow:     &localFlowService{mgr: flowMgr, eng: eng, beads: beadsSvc, queue: taskQueue},
 		Jira:     newJiraService(eng, jiraCfg),
+		Beads:    beadsSvc,
 	}
 }
 
@@ -174,6 +177,9 @@ var knownSentinels = []error{
 	service.ErrUnavailable,
 	service.ErrInvalidRequest,
 	service.ErrCanceled,
+	service.ErrBeadsNotInstalled,
+	service.ErrBeadsNotInitialized,
+	service.ErrBeadsFailed,
 }
 
 // agentSnapshotsFromEngine adapts engine.ListAgents (which returns []*Agent)

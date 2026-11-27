@@ -222,4 +222,21 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/jira/ai/stories", wrap(s.handleJiraCreateStories))
 	mux.HandleFunc("/api/jira/ai/refine_proposal", wrap(s.handleJiraRefineProposal))
 	mux.HandleFunc("/api/jira/ai/review", wrap(s.handleJiraReviewTickets))
+
+	// Beads.
+	mux.HandleFunc("/api/beads/resolve", wrap(s.handleBeadsResolve))
+	mux.HandleFunc("/api/beads/states", wrap(s.handleBeadsStates))
+	mux.HandleFunc("/api/beads/status", wrap(s.handleBeadsStatus))
+	mux.HandleFunc("/api/beads/list", wrap(s.handleBeadsList))
+	mux.HandleFunc("/api/beads/ready", wrap(s.handleBeadsReady))
+	mux.HandleFunc("/api/beads/show", wrap(s.handleBeadsShow))
+	mux.HandleFunc("/api/beads/create", wrap(s.handleBeadsCreate))
+	mux.HandleFunc("/api/beads/update", wrap(s.handleBeadsUpdate))
+	mux.HandleFunc("/api/beads/close", wrap(s.handleBeadsClose))
+	mux.HandleFunc("/api/beads/comment", wrap(s.handleBeadsComment))
+	mux.HandleFunc("/api/beads/dep/add", wrap(s.handleBeadsDepAdd))
+	mux.HandleFunc("/api/beads/dep/remove", wrap(s.handleBeadsDepRemove))
+	mux.HandleFunc("/api/beads/export", wrap(s.handleBeadsExport))
+	mux.HandleFunc("/api/beads/init", wrap(s.handleBeadsInit))
+	mux.HandleFunc("/api/beads/refresh", wrap(s.handleBeadsRefresh))
 }

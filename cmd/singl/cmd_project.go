@@ -136,6 +136,7 @@ func runProjectInfo(ctx context.Context, args []string) int {
 		}
 		md += fmt.Sprintf("- **%s** `%s`%s — branch: `%s`  \n", r.Name, r.Path, dirty, r.CurrentBranch)
 	}
+	md += fmtProjectBeadsLine(info.Beads)
 	if info.Context != "" {
 		md += fmt.Sprintf("\n> %s\n", info.Context)
 	}
@@ -329,5 +330,6 @@ func runProjectStatus(ctx context.Context, args []string) int {
 		md += fmt.Sprintf("Branch: `%s` (default: `%s`) — HEAD: `%s`  \n\n",
 			r.CurrentBranch, r.DefaultBranch, r.HEAD)
 	}
+	md += fmtProjectBeadsLine(st.Beads)
 	return renderMarkdown(md)
 }

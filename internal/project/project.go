@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"gitlab.com/tanevanwifferen1/singularity/internal/beads"
 	"gitlab.com/tanevanwifferen1/singularity/internal/git"
 )
 
@@ -50,6 +51,9 @@ type ProjectStatus struct {
 	Repos      []RepoStatus `json:"repos"`
 	DirtyCount int          `json:"dirty_count"`
 	ErrorCount int          `json:"error_count"`
+	// Beads is the project's beads state, filled by the daemon's project
+	// service; nil when it was not probed.
+	Beads *beads.ProjectState `json:"beads,omitempty"`
 }
 
 // BranchExistence tracks whether a branch exists across repos

@@ -123,6 +123,7 @@ func fmtFlow(f api.Flow, steps map[string]api.FlowTreeNode) string {
 	if f.IssueKey != "" {
 		s += fmt.Sprintf("Jira: %s  \n", f.IssueKey)
 	}
+	s += fmtBeadLine(f.BeadID, f.BeadsDir)
 	s += fmt.Sprintf("State: `%s`  \nQueue: `%s`  \nWorkdir: `%s`  \nRounds: %s  \n",
 		f.State, f.QueueID, f.WorkDir, flowRounds(f))
 	if line := fmtFlowOpts(f.Opts); line != "" {
@@ -330,6 +331,10 @@ func flowStates(values []string) []api.FlowState {
 // flowLabel is the short human handle for a flow: its title, or the first
 // line of its goal, shortened. Mirrors taskLabel.
 func flowLabel(f api.Flow) string {
+	return withBeadTag(flowTitle(f), f.BeadID)
+}
+
+func flowTitle(f api.Flow) string {
 	if t := strings.TrimSpace(f.Title); t != "" {
 		return t
 	}

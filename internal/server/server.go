@@ -440,6 +440,12 @@ func (s *Server) writeServiceErr(w http.ResponseWriter, err error) {
 // INTERNAL.
 func codeForServiceErr(err error) string {
 	switch {
+	case errors.Is(err, service.ErrBeadsNotInstalled):
+		return api.ErrCodeBeadsNotInstalled
+	case errors.Is(err, service.ErrBeadsNotInitialized):
+		return api.ErrCodeBeadsNotInitialized
+	case errors.Is(err, service.ErrBeadsFailed):
+		return api.ErrCodeBeadsFailed
 	case errors.Is(err, service.ErrMRAlreadyExists):
 		return api.ErrCodeMRAlreadyExists
 	case errors.Is(err, service.ErrNotFound):

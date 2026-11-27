@@ -1,0 +1,48 @@
+[
+  {
+    "id": "t-47v",
+    "title": "First issue",
+    "description": "Do the first thing",
+    "design": "Keep it small",
+    "acceptance_criteria": "It works",
+    "notes": "A note",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "task",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T14:10:50Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T14:10:50Z",
+    "labels": [
+      "a",
+      "b"
+    ],
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 1
+  },
+  {
+    "id": "t-2f0",
+    "title": "Second issue",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "bug",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T14:10:51Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T14:10:51Z",
+    "dependencies": [
+      {
+        "issue_id": "t-2f0",
+        "depends_on_id": "t-47v",
+        "type": "blocks",
+        "created_at": "2026-11-27T14:10:51Z",
+        "created_by": "t",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 0,
+    "comment_count": 0
+  }
+]

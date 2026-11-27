@@ -71,6 +71,12 @@ func loadFileConfig(path string) (fileConfig, error) {
 // the server with local services, installs signal handlers, and blocks
 // until shutdown. Returns nil on clean shutdown.
 func Run(opts RunOptions) error {
+	// A daemon spawned from a shell that had a beads override set would
+	// otherwise hand that one database to every agent it ever starts.
+	for _, name := range []string{"BEADS_DIR", "BEADS_DB", "BD_DB"} {
+		_ = os.Unsetenv(name)
+	}
+
 	paths := DefaultPaths()
 	if err := os.MkdirAll(paths.Dir, 0o700); err != nil {
 		return fmt.Errorf("mkdir state dir: %w", err)
@@ -229,14 +235,14 @@ func Run(opts RunOptions) error {
 		log.Printf("queue: persistence disabled: %v", serr)
 		store, _ = queue.NewStore("")
 	}
-	taskQueue := queue.NewManager(queue.NewEngineRunner(srv.Engine()), store)
+	runner := queue.NewEngineRunner(srv.Engine())
+	taskQueue := queue.NewManager(runner, store)
 	taskQueue.OnChange(srv.QueueChangeHook())
 	// The scheduler needs to hear about agent state changes, but
 	// OnAgentUpdate is a single slot the server already owns for its WS
 	// broadcasts — hence the additive observer hook.
 	srv.Engine().AddAgentObserver(taskQueue.Notify)
 	taskQueue.Restore()
-	taskQueue.Start()
 
 	// Flow store + manager, on the queue's terms above: a store that cannot
 	// open its directory is not fatal either (flow.NewStore("") is a valid
@@ -262,9 +268,17 @@ func Run(opts RunOptions) error {
 	// look like a fresh flow with no rounds and get round 1 submitted a
 	// second time.
 	flowMgr.Restore()
-	flowMgr.StartReconciler()
 
-	srv.SetServices(local.New(srv.Engine(), loader, jiraCfg, taskQueue, flowMgr))
+	services := local.New(srv.Engine(), loader, jiraCfg, taskQueue, flowMgr)
+	srv.SetServices(services)
+
+	// Beads. Installed before the scheduler and the reconciler start, so
+	// no agent is dispatched without it and no flow transition is missed.
+	lifecycle := wireBeads(services, runner, taskQueue, flowMgr, srv.FlowChangeHook())
+
+	taskQueue.Start()
+	flowMgr.StartReconciler()
+	lifecycle.Start()
 
 	log.Printf("singularity daemon listening at %s (pid %d)", listenURL, os.Getpid())
 
@@ -318,6 +332,9 @@ func Run(opts RunOptions) error {
 	// calls, so the wait is short; when it does not complete we carry on
 	// deliberately, because the record of every transition is already on
 	// disk and the next startup re-derives the rest.
+	// The bead lifecycle stops first. Whatever it had not reported yet is
+	// reported after the next start.
+	lifecycle.Stop()
 	if !flowMgr.StopReconciler() {
 		log.Printf("flow: reconciler did not drain in time; continuing shutdown")
 	}

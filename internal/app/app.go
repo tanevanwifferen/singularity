@@ -117,6 +117,9 @@ func (m *Model) switchToProject(idx int) tea.Cmd {
 		return nil
 	}
 
+	// Someone looking at one project's beads wants to see the next one's,
+	// not to be sent back to the overview.
+	onBeads := m.router != nil && m.router.ActiveName() == beadsViewName
 	m.projectIdx = idx
 	m.proj = proj
 	m.projectMode = true
@@ -127,7 +130,10 @@ func (m *Model) switchToProject(idx int) tea.Cmd {
 	if m.router == nil {
 		return nil
 	}
-	return m.router.Init()
+	if onBeads {
+		_ = m.router.SwitchTo(beadsViewName)
+	}
+	return tea.Batch(m.router.Init(), m.beadsProbeCmd())
 }
 
 // loadProject loads the project and initializes router with project views
@@ -325,6 +331,10 @@ func (m *Model) registerCommonViews(router *Router, repoPath string, startFKey i
 		router.Register("Config", configView, fkey(startFKey+6))
 	}
 
+	// Beads: a tab after Config once its beads are ready, else only in
+	// the Git submenu.
+	m.registerBeadsView(router, repoPath, fkey(startFKey+6))
+
 	// Git operations submenu views (no F-key shortcut)
 	syncView := views.NewSyncView(repoPath)
 	router.Register("Sync", syncView)
@@ -368,6 +378,7 @@ func gitSubmenuItems(stashViewName, stashLabel string) []components.SubmenuItem 
 		{Key: "w", Label: "Worktrees", ViewName: "Worktrees"},
 		{Key: "p", Label: "Pipeline", ViewName: "Pipeline"},
 		{Key: "c", Label: "Create PR", ViewName: "CreatePR"},
+		{Key: "i", Label: "Beads issues", ViewName: beadsViewName},
 	}
 }
 
@@ -559,7 +570,7 @@ func (m Model) Init() tea.Cmd {
 	if m.router == nil {
 		return nil
 	}
-	cmds := []tea.Cmd{m.router.Init()}
+	cmds := []tea.Cmd{m.router.Init(), m.beadsProbeCmd()}
 	// Start the agent-status tick at the app level so it survives view switches.
 	if av := m.getAgentView(); av != nil {
 		cmds = append(cmds, av.AgentTickStart())
@@ -646,6 +657,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleProjectReposUpdatedMsg(msg)
 	case views.ViewChangeMsg:
 		return m.handleViewChangeMsg(msg)
+	case views.BeadsReadyMsg:
+		return m.handleBeadsReadyMsg(msg)
 	}
 
 	// Delegate to router
@@ -780,10 +793,12 @@ func (m Model) handleViewChangeMsg(msg views.ViewChangeMsg) (tea.Model, tea.Cmd)
 		m.repoPath = msg.RepoPath
 		m.projectMode = false
 		m.loadRepo()
+		return m, m.beadsProbeCmd()
 	} else if msg.ViewName == "Project" && m.proj != nil {
 		// Return to project overview
 		m.projectMode = true
 		m.loadProject()
+		return m, m.beadsProbeCmd()
 	} else {
 		// Simple view switch — switch and run the new view's Init
 		if m.router != nil {
@@ -816,14 +831,14 @@ func (m Model) handleAppKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !viewCapturesInput {
 			// Refresh repo (capital R — lowercase r used by views)
 			m.loadRepo()
-			return m, nil
+			return m, m.beadsProbeCmd()
 		}
 	case "P":
 		if !viewCapturesInput && m.proj != nil && !m.projectMode {
 			// Return to project overview
 			m.projectMode = true
 			m.loadProject()
-			return m, nil
+			return m, m.beadsProbeCmd()
 		}
 	case "<":
 		if !viewCapturesInput && len(m.projectKeys) > 1 {

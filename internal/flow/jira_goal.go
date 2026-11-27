@@ -50,3 +50,13 @@ func GoalFromIssue(issue *jira.Issue) (title, goal string) {
 	goal = strings.TrimSpace(b.String())
 	return title, goal
 }
+
+// AppendInstructions adds an operator's --prompt to a goal built from an
+// issue (Jira or beads): it is not discarded but follows the issue's own
+// text as extra instructions. An empty extra changes nothing.
+func AppendInstructions(goal, extra string) string {
+	if extra == "" {
+		return goal
+	}
+	return strings.TrimSpace(goal) + "\n\n## Additional instructions\n\n" + extra
+}

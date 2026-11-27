@@ -234,6 +234,20 @@ type Flow struct {
 	// from, when it was started with --jira instead of a bare --prompt.
 	// Empty for a flow given its goal directly.
 	IssueKey string `json:"issue_key,omitempty"`
+	// BeadID is the beads issue the flow was started from with --bead. The
+	// daemon closes it once the flow is accepted and its commit step is
+	// done, and comments on it when the flow ends any other way.
+	BeadID string `json:"bead_id,omitempty"`
+	// BeadsDir is the .beads directory BeadID lives in, fixed at start so
+	// the lifecycle never has to resolve a project again.
+	BeadsDir string `json:"beads_dir,omitempty"`
+	// CommitTaskID is the one-off commit task an accept fires. It is not a
+	// step of the flow (see recordedTaskIDs); it is recorded so the bead
+	// lifecycle can wait for it.
+	CommitTaskID string `json:"commit_task_id,omitempty"`
+	// BeadSynced marks the last outcome the lifecycle reported on the
+	// bead, so each is reported once, across daemon restarts too.
+	BeadSynced string `json:"bead_synced,omitempty"`
 	// Goal is the implementer's task, repeated verbatim to every later fixer.
 	Goal string `json:"goal"`
 	// ReviewGoal is extra instruction for the reviewer, if any.

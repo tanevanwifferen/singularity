@@ -168,6 +168,14 @@ type Task struct {
 	DependsOn []string    `json:"depends_on,omitempty"`
 	Opts      TaskOptions `json:"opts,omitempty"`
 
+	// BeadID is the beads issue the task was queued for with --bead: the
+	// daemon closes it when the task succeeds and comments on it when it
+	// does not. BeadsDir is its database, fixed at submit time, and
+	// BeadSynced the last outcome reported.
+	BeadID     string `json:"bead_id,omitempty"`
+	BeadsDir   string `json:"beads_dir,omitempty"`
+	BeadSynced string `json:"bead_synced,omitempty"`
+
 	State State  `json:"state"`
 	Error string `json:"error,omitempty"`
 	// AgentID is the most recent agent dispatched for this task. It stays
@@ -226,6 +234,16 @@ type TaskSpec struct {
 	Priority   int           `json:"priority,omitempty"`
 	MaxRetries int           `json:"max_retries,omitempty"`
 	OnFailure  FailurePolicy `json:"on_failure,omitempty"`
+
+	// BeadID builds the task from a beads issue: the service looks it up
+	// in the project that owns WorkDir and composes Prompt from it,
+	// appending any Prompt sent here as extra instructions.
+	BeadID string `json:"bead_id,omitempty"`
+	// Project is only checked, and only with BeadID: when set it must own
+	// WorkDir.
+	Project string `json:"project,omitempty"`
+	// BeadsDir is set by the service and never read off the wire.
+	BeadsDir string `json:"-"`
 }
 
 // Info summarises one queue for listings.

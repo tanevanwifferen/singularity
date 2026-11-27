@@ -449,6 +449,9 @@ type ProjectInfo struct {
 	// DTO keeps cross-repo context injection working.
 	ContextFiles []string `json:"context_files,omitempty"`
 	Context      string   `json:"context_summary,omitempty"`
+	// Beads is the project's beads state. Filled by ProjectService.Info;
+	// nil when it was not probed.
+	Beads *BeadsProjectState `json:"beads,omitempty"`
 }
 
 // ProjectRepoUpdate is the result of ProjectService.UpdateRepos: which repos

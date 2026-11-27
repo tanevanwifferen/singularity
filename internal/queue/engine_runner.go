@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/engine"
@@ -13,7 +14,32 @@ import (
 // only file in this package that knows the engine exists, which keeps the
 // scheduler unit-testable against a fake.
 type EngineRunner struct {
-	eng *engine.Engine
+	eng       *engine.Engine
+	decorator atomic.Pointer[TaskDecorator]
+}
+
+// TaskDecorator adds what the daemon knows about a task's work directory to
+// the agent about to run it: a paragraph appended to the prompt and extra
+// environment variables. Both may be empty. The task record is not changed.
+type TaskDecorator func(ctx context.Context, t Task) (paragraph string, env []string)
+
+// SetTaskDecorator installs the decorator. Flow steps are queue tasks, so it
+// covers them too.
+func (r *EngineRunner) SetTaskDecorator(d TaskDecorator) {
+	r.decorator.Store(&d)
+}
+
+// agentPrompt is the prompt and extra environment of the agent for t.
+func (r *EngineRunner) agentPrompt(ctx context.Context, t Task) (string, []string) {
+	d := r.decorator.Load()
+	if d == nil || *d == nil {
+		return t.Prompt, nil
+	}
+	paragraph, env := (*d)(ctx, t)
+	if paragraph == "" {
+		return t.Prompt, env
+	}
+	return t.Prompt + "\n\n" + paragraph, env
 }
 
 // NewEngineRunner wraps an engine for use by a Manager.
@@ -56,7 +82,9 @@ func (r *EngineRunner) StartTask(ctx context.Context, t Task) (string, error) {
 	if t.Opts.TimeoutSecs > 0 {
 		opts.Timeout = time.Duration(t.Opts.TimeoutSecs) * time.Second
 	}
-	id, err := r.eng.StartAgent(t.WorkDir, t.Prompt, opts)
+	prompt, env := r.agentPrompt(ctx, t)
+	opts.ExtraEnv = env
+	id, err := r.eng.StartAgent(t.WorkDir, prompt, opts)
 	if errors.Is(err, engine.ErrAgentLimit) {
 		// Translate into the queue's own sentinel so the scheduler can
 		// treat a cap refusal as backpressure without importing the
