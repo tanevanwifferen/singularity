@@ -160,6 +160,12 @@ func (g *Registry) At(dir string) (*Run, bool) {
 	})
 }
 
+// Holds reports whether dir is the run's workflow dir or lies below it.
+// Symlinks are resolved on both sides.
+func (r *Run) Holds(dir string) bool {
+	return dir != "" && r.WorkflowDir != "" && Within(resolved(dir), resolved(r.WorkflowDir))
+}
+
 // resolved is dir as an absolute path without symlinks. The part of it that
 // does not exist stays as it is.
 func resolved(dir string) string {

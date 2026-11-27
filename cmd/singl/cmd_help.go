@@ -80,8 +80,10 @@ branch with a worktree per repo. Its scope is the target and every bead the
 target needs, directly or transitively, as "beads graph" shows it. The run
 claims those beads: in_progress, assigned to singularity.
 
-This version has no "feature flow" and no "feature land": a run claims and
-tracks its beads, but it takes no flows yet.
+The run is built by flows, one at a time, each for one or more beads. A bead
+that a flow finished is "done on the branch": it stays in_progress in bd, with
+the label singl:on-branch, and counts as done for the rest of the run. This
+version has no "feature land".
 
 Verbs:
   start    --target <bead> (--project <handle> | --repo <path>)
@@ -97,6 +99,32 @@ Verbs:
            with --no-overlap, any bead of the graph that another run holds.
            A start that fails leaves nothing behind. When the undo itself
            fails, the error names the run that is kept: abandon it.
+  flow     --run <id> --beads a,b [--prompt <extra>] [--workdir <dir in the workflow>]
+           [every other flag of "flow start", but no --jira and --bead]
+           Starts one adversarial review flow for these beads. The daemon
+           builds the goal from the beads, what is on the branch already, the
+           beads left for later and the run's house rules. Each bead must be
+           ready or failed, or need only beads that are done or in --beads. It
+           must be ready by the rule of the graph and by that of bd; the
+           refusal says when the two disagree. Refused with CONFLICT: another
+           flow of the run is live or its outcome is not written yet; a bead
+           that is closed, needs_decision, blocked_by_run, held, in_flow or
+           done_on_branch, or that the run does not hold; the epic target; a
+           run that is not active, stopped or land_failed; a cycle.
+           The reviewer judges each bead: met, not_met or not_attempted. An
+           accept with a not_met or missing bead, or with every bead
+           not_attempted, counts as a reject. After the commit step the met
+           beads are done_on_branch and the others are ready again. A flow
+           that fails, or makes no commit, leaves its beads failed.
+           "flow continue" on such a flow moves them back to in_flow; when
+           another flow has worked since, only commits made after that count.
+           Of a run flow's tasks, "queue retry" takes only the commit step of
+           an accepted flow, and only until another flow of the run starts or
+           goes on.
+  wait     --run <id> [--timeout SECS] [--interval SECS]
+           Blocks until the run's current flow (the live one, else the one
+           that worked last) has ended and its beads are marked. Exit 0 idle;
+           1 flow_failed, waiting_human or timeout.
   status   --run <id>
            The graph of the target with the run's own states, plus what to
            look at next, the scope changes since the start and, per repo, how
@@ -118,7 +146,7 @@ Verbs:
 While a run lives, "flow start" and "queue add" are refused (CONFLICT) with a
 --workdir inside its workflow, and --bead is refused for a bead it holds.
 
-start needs --project or --repo; status and abandon take them only as a check.
+start needs --project or --repo; the other verbs take them only as a check.
 No feature verb uses the cwd, SINGL_REPO or .singl.json. Every verb accepts
 --json (with project, beads_dir and resolved_from). Exit codes: 0 ok, 1
 error, 2 usage error.
@@ -193,7 +221,9 @@ Verbs:
                                                        keep their stale results — this task's ID
                                                        does not change, so nothing re-triggers them;
                                                        for a flow step use "flow retry-step" instead,
-                                                       which reopens the round so the flow rereads it)
+                                                       which reopens the round so the flow rereads it.
+                                                       In a feature run only the commit step of the
+                                                       flow that worked last can be retried)
   answer    --id <task-id> --message <text>            answer every open question of a waiting_human task
                                                        with one text (one by one: singl questions answer)
   pause     --queue <id>                               stop dispatching new tasks

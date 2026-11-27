@@ -75,6 +75,9 @@ type Repo struct {
 type Prior struct {
 	Status   string `json:"status"`
 	Assignee string `json:"assignee"`
+	// Metadata is the singl.* metadata the bead had before the claim, such
+	// as the note of an abandoned run about its work.
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 // Bead is one bead of a run.
@@ -93,6 +96,28 @@ type Bead struct {
 	Note    string    `json:"note,omitempty"`
 	// ClaimError is why the last claim of the bead failed.
 	ClaimError string `json:"claim_error,omitempty"`
+}
+
+// The outcomes of a FlowResult.
+const (
+	// FlowMarked is an accepted flow whose commit step is done: every bead
+	// the reviewer met is marked done on the branch.
+	FlowMarked = "marked"
+	// FlowFailed is any other end: nothing was marked done.
+	FlowFailed = "failed"
+)
+
+// FlowResult is what the daemon wrote about one end of a flow of the run. It
+// outlives the flow's own record.
+type FlowResult struct {
+	// Sig tells this end of the flow from every other one (beadsync).
+	Sig     string `json:"sig"`
+	Outcome string `json:"outcome"`
+	// Reason says why a failed flow marked nothing.
+	Reason string `json:"reason,omitempty"`
+	// Flow is the flow as it ended.
+	Flow FlowInfo  `json:"flow"`
+	At   time.Time `json:"at"`
 }
 
 // Done reports whether the bead's work is finished on the run's branch.
@@ -126,11 +151,21 @@ type Run struct {
 	Repos map[string]Repo `json:"repos"`
 	Base  map[string]Base `json:"base"`
 	// Slot is the runtime slot; null while a project has no runtime config.
-	Slot     *int             `json:"slot"`
-	State    State            `json:"state"`
-	Beads    map[string]*Bead `json:"beads"`
-	Flows    []string         `json:"flows"`
-	ScopeLog []ScopeChange    `json:"scope_log"`
+	Slot  *int             `json:"slot"`
+	State State            `json:"state"`
+	Beads map[string]*Bead `json:"beads"`
+	Flows []string         `json:"flows"`
+	// FlowResults holds, per flow, the last end that was written.
+	FlowResults map[string]*FlowResult `json:"flow_results,omitempty"`
+	// LastFlow is the flow that went to work last: it was started, or set
+	// going again. A run's flows work one at a time, so it is also the last
+	// to end. Read it with LastWorker.
+	LastFlow string `json:"last_flow,omitempty"`
+	// WorkBases says, for a flow that was set going again after another one
+	// had worked, where its commits are counted from: what is on the branch
+	// before that is not known to be its own.
+	WorkBases map[string]WorkBase `json:"work_bases,omitempty"`
+	ScopeLog  []ScopeChange       `json:"scope_log"`
 	// Rules is the run-level house rules text.
 	Rules string `json:"rules,omitempty"`
 	// ScopeError is why the scope cannot be computed, such as a cycle.
@@ -143,6 +178,22 @@ type Run struct {
 	Progress  Progress   `json:"progress"`
 	CreatedAt time.Time  `json:"created_at"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
+}
+
+// WorkBase is a point that the commits of a flow are counted from.
+type WorkBase struct {
+	Since time.Time `json:"since"`
+	// Heads is the HEAD of each worktree at that point, by repo name.
+	Heads map[string]string `json:"heads"`
+}
+
+// LastWorker is the flow that went to work last, or "". No other flow of the
+// run has worked since it did.
+func (r *Run) LastWorker() string {
+	if r.LastFlow != "" || len(r.Flows) == 0 {
+		return r.LastFlow
+	}
+	return r.Flows[len(r.Flows)-1]
 }
 
 // Dirs are the directories of the run's workflow.

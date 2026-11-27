@@ -83,6 +83,10 @@ type Dependency struct {
 	Title          string `json:"title,omitempty"`
 	Status         string `json:"status,omitempty"`
 	DependencyType string `json:"dependency_type,omitempty"`
+	// IssueType and CloseReason are the depended-on issue's, in the second
+	// shape only.
+	IssueType   string `json:"issue_type,omitempty"`
+	CloseReason string `json:"close_reason,omitempty"`
 }
 
 // TargetID is the issue depended on, whichever shape the edge arrived in.

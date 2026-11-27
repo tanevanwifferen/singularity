@@ -3,7 +3,9 @@ package local
 // localFeatureService implements service.FeatureService over the daemon's
 // run registry (internal/featurerun). This file has the verbs that read;
 // feature_start.go and feature_abandon.go begin and end a run, and
-// feature_sync.go keeps a run's claims in step with its scope.
+// feature_sync.go keeps a run's claims in step with its scope. The flows of a
+// run are in feature_flow.go (starting and reviving one), feature_settle.go
+// (writing how one ended) and feature_flows.go (what they are doing).
 
 import (
 	"context"
@@ -16,6 +18,7 @@ import (
 	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
 	"gitlab.com/tanevanwifferen1/singularity/internal/git"
+	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
 
@@ -27,6 +30,8 @@ type localFeatureService struct {
 	beads *localBeadsService
 	proj  *localProjectService
 	flows *flow.Manager
+	// queue has the tasks of the flows; may be nil.
+	queue *queue.Manager
 	now   func() time.Time
 
 	// locks has one mutex per beads database. Its holder is the only one
@@ -35,6 +40,8 @@ type localFeatureService struct {
 	locks sync.Map
 	// swept is the last error the sweep logged for each run.
 	swept sync.Map
+	// unsettled is why the last end of a flow could not be written.
+	unsettled sync.Map
 }
 
 func (s *localFeatureService) lock(beadsDir string) (unlock func()) {
@@ -111,6 +118,7 @@ func (s *localFeatureService) Status(ctx context.Context, target service.BeadsTa
 			return err
 		}
 		out = statusOf(run, view)
+		out.Flows = s.flowInfos(run)
 		return nil
 	})
 	return out, err
@@ -150,19 +158,6 @@ func defaultMoved(run *featurerun.Run) map[string]int {
 		}
 	}
 	return out
-}
-
-// liveFlow is the flow of the run that has not ended, or "".
-func (s *localFeatureService) liveFlow(run *featurerun.Run) string {
-	if s.flows == nil {
-		return ""
-	}
-	for _, id := range run.Flows {
-		if f, err := s.flows.Get(id); err == nil && !f.State.Terminal() {
-			return id
-		}
-	}
-	return ""
 }
 
 // List returns the runs from their records.

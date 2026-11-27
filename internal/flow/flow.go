@@ -22,6 +22,7 @@ package flow
 
 import (
 	"maps"
+	"slices"
 	"time"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
@@ -177,6 +178,25 @@ type Finding struct {
 	Detail string `json:"detail"`
 }
 
+// BeadResultKind is the reviewer's word on one bead of a feature run flow.
+type BeadResultKind string
+
+const (
+	// BeadMet means the work meets the bead's acceptance criteria.
+	BeadMet BeadResultKind = "met"
+	// BeadNotMet means the work attempts the bead and falls short.
+	BeadNotMet BeadResultKind = "not_met"
+	// BeadNotAttempted means the tree has no work for the bead.
+	BeadNotAttempted BeadResultKind = "not_attempted"
+)
+
+// BeadResult is one entry of a verdict's "beads" list.
+type BeadResult struct {
+	ID     string         `json:"id"`
+	Result BeadResultKind `json:"result"`
+	Detail string         `json:"detail,omitempty"`
+}
+
 // Verdict is the reviewer's structured decision, parsed from the JSON file it
 // was told to write. It is the sole accept path: a flow never infers an accept
 // from a task exiting cleanly.
@@ -184,6 +204,8 @@ type Verdict struct {
 	Decision Decision  `json:"verdict"`
 	Summary  string    `json:"summary,omitempty"`
 	Findings []Finding `json:"findings,omitempty"`
+	// Beads is set for a flow with BeadIDs only (verdict_beads.go).
+	Beads []BeadResult `json:"beads,omitempty"`
 }
 
 // Blockers returns the findings that would contradict an accept.
@@ -239,8 +261,13 @@ type Flow struct {
 	// daemon closes it once the flow is accepted and its commit step is
 	// done, and comments on it when the flow ends any other way.
 	BeadID string `json:"bead_id,omitempty"`
-	// BeadsDir is the .beads directory BeadID lives in, fixed at start so
-	// the lifecycle never has to resolve a project again.
+	// RunID and BeadIDs are set on a flow of a feature run, which has no
+	// BeadID: the run it works for and the beads it implements. Its
+	// reviewer judges each bead, and its end marks them (internal/beadsync).
+	RunID   string   `json:"run_id,omitempty"`
+	BeadIDs []string `json:"bead_ids,omitempty"`
+	// BeadsDir is the .beads directory the bead or beads live in, fixed at
+	// start so the lifecycle never has to resolve a project again.
 	BeadsDir string `json:"beads_dir,omitempty"`
 	// CommitTaskID is the one-off commit task an accept fires. It is not a
 	// step of the flow (see recordedTaskIDs); it is recorded so the bead
@@ -251,7 +278,8 @@ type Flow struct {
 	BeadSynced string `json:"bead_synced,omitempty"`
 	// BeadHeads is the HEAD of each repository in WorkDir when a --bead
 	// flow started, so the lifecycle can tell whether the work added a
-	// commit.
+	// commit. For a feature run's flow it has every repository of the run,
+	// by the run's name for it.
 	BeadHeads map[string]string `json:"bead_heads,omitempty"`
 	// Goal is the implementer's task, repeated verbatim to every later fixer.
 	Goal string `json:"goal"`
@@ -305,6 +333,7 @@ type Flow struct {
 func (f *Flow) Clone() Flow {
 	out := *f
 	out.BeadHeads = maps.Clone(f.BeadHeads)
+	out.BeadIDs = slices.Clone(f.BeadIDs)
 	out.Opts.ContextFiles = append([]string(nil), f.Opts.ContextFiles...)
 	out.Opts.AllowedTools = append([]string(nil), f.Opts.AllowedTools...)
 	out.ReviewOpts.ContextFiles = append([]string(nil), f.ReviewOpts.ContextFiles...)
@@ -341,6 +370,7 @@ func (r *Round) Clone() Round {
 	if r.Verdict != nil {
 		v := *r.Verdict
 		v.Findings = append([]Finding(nil), r.Verdict.Findings...)
+		v.Beads = slices.Clone(r.Verdict.Beads)
 		out.Verdict = &v
 	}
 	if r.EndedAt != nil {

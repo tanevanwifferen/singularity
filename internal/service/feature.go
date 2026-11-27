@@ -21,7 +21,18 @@ type (
 	FeatureAbandonResult = featurerun.AbandonResult
 	// FeatureRunState is a run state.
 	FeatureRunState = featurerun.State
+	// FeatureProgress is what `feature wait` polls.
+	FeatureProgress = featurerun.ProgressResult
 )
+
+// FeatureFlowResult is the answer to `feature flow`: the flow as recorded,
+// like `flow start`'s, and what the daemon noticed on the way.
+type FeatureFlowResult struct {
+	Project  string   `json:"project"`
+	BeadsDir string   `json:"beads_dir"`
+	Flow     Flow     `json:"flow"`
+	Warnings []string `json:"warnings"`
+}
 
 // FeatureService covers feature runs: one target bead and everything it
 // needs, built on one workflow (docs/plans/beads-feature-runs.md). The daemon
@@ -43,6 +54,18 @@ type FeatureService interface {
 	// List returns the runs as of their last update. It runs no bd. An
 	// empty target and no states mean every run.
 	List(ctx context.Context, target BeadsTarget, states []FeatureRunState) (*FeatureList, error)
+
+	// Flow starts one flow for the beads beadIDs of the run. In req, Goal is
+	// the extra instructions: the daemon builds the goal. An empty WorkDir
+	// is the workflow dir; any other must be inside it. BeadID and IssueKey
+	// are refused. ErrConflict when the run takes no flow now, has a flow at
+	// work, or a bead is not ready.
+	Flow(ctx context.Context, target BeadsTarget, runID string, beadIDs []string,
+		req FlowStartRequest) (*FeatureFlowResult, error)
+
+	// Progress says whether the current flow of the run has ended and its
+	// outcome is written, or what is awaited.
+	Progress(ctx context.Context, target BeadsTarget, runID string) (*FeatureProgress, error)
 
 	// Abandon releases the run's claims and ends it. The workflow is kept
 	// unless removeWorkflow is set, which deletes the branch.

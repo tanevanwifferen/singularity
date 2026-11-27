@@ -47,7 +47,8 @@ func New(eng *engine.Engine, projectLoader *project.Loader, jiraCfg config.JiraC
 	beadsSvc := newBeadsService(projSvc)
 	projSvc.beads = beadsSvc
 	beadsSvc.runs = o.runs
-	featureSvc := &localFeatureService{runs: o.runs, beads: beadsSvc, proj: projSvc, flows: flowMgr, now: time.Now}
+	featureSvc := &localFeatureService{runs: o.runs, beads: beadsSvc, proj: projSvc, flows: flowMgr,
+		queue: taskQueue, now: time.Now}
 	return &service.Services{
 		Repo:     &localRepoService{},
 		Branch:   &localBranchService{},
@@ -63,11 +64,12 @@ func New(eng *engine.Engine, projectLoader *project.Loader, jiraCfg config.JiraC
 		Project:  projSvc,
 		Agent:    agentSvc,
 		Question: &localQuestionService{eng: eng},
-		Queue:    &localQueueService{mgr: taskQueue, beads: beadsSvc, runs: o.runs},
-		Flow:     &localFlowService{mgr: flowMgr, eng: eng, beads: beadsSvc, queue: taskQueue, runs: o.runs},
-		Jira:     newJiraService(eng, jiraCfg),
-		Beads:    beadsSvc,
-		Feature:  featureSvc,
+		Queue:    &localQueueService{mgr: taskQueue, beads: beadsSvc, runs: o.runs, feature: featureSvc},
+		Flow: &localFlowService{mgr: flowMgr, eng: eng, beads: beadsSvc, queue: taskQueue, runs: o.runs,
+			feature: featureSvc},
+		Jira:    newJiraService(eng, jiraCfg),
+		Beads:   beadsSvc,
+		Feature: featureSvc,
 	}
 }
 

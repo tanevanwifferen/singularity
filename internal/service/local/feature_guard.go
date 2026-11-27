@@ -17,10 +17,8 @@ func refuseRunDir(runs *featurerun.Registry, workDir string) error {
 	if !ok {
 		return nil
 	}
-	// TODO(M3): `feature flow` does not exist yet; drop the clause that
-	// says so when it does.
-	return conflictf("work_dir %s is in the workflow of feature run %s (branch %s): use `singl feature flow --run %s` "+
-		"(not part of this version yet), or end the run with `singl feature abandon --run %s`",
+	return conflictf("work_dir %s is in the workflow of feature run %s (branch %s): use `singl feature flow --run %s`, "+
+		"or end the run with `singl feature abandon --run %s`",
 		workDir, run.ID, run.Branch, run.ID, run.ID)
 }
 

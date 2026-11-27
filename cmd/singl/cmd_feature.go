@@ -28,6 +28,10 @@ func cmdFeature(ctx context.Context, verb string, args []string) int {
 	switch verb {
 	case "start":
 		return runFeatureStart(ctx, args)
+	case "flow":
+		return runFeatureFlow(ctx, args)
+	case "wait":
+		return runFeatureWait(ctx, args)
 	case "status":
 		return runFeatureStatus(ctx, args)
 	case "list":

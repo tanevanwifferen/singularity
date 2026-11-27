@@ -16,13 +16,10 @@ import (
 	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 )
 
-const (
-	beadStatusInProgress = "in_progress"
-	// onBranchLabel marks a bead that is done on a run's branch (2.6).
-	onBranchLabel = "singl:on-branch"
-)
+const beadStatusInProgress = "in_progress"
 
-var runMetadataKeys = []string{beads.MetaRun, beads.MetaBranch, beads.MetaState}
+// runMetadataKeys are the metadata keys a run writes on its beads.
+var runMetadataKeys = []string{beads.MetaRun, beads.MetaBranch, beads.MetaState, beads.MetaCommits}
 
 // listing reads every issue of a run's database. The index points into the
 // slice, so a change made through it is seen by a later derivation.
@@ -44,7 +41,8 @@ func (s *localFeatureService) listing(ctx context.Context, beadsDir string) ([]b
 // the same; a release asks bd first.
 func (s *localFeatureService) claim(ctx context.Context, run *featurerun.Run, issue *beads.Issue) error {
 	entry := run.Beads[issue.ID]
-	prior := &featurerun.Prior{Status: issue.Status, Assignee: issue.Assignee}
+	prior := &featurerun.Prior{Status: issue.Status, Assignee: issue.Assignee,
+		Metadata: priorMetadata(run, entry, issue)}
 	if prior.Assignee == beads.Actor {
 		prior.Assignee = ""
 	}
@@ -57,6 +55,10 @@ func (s *localFeatureService) claim(ctx context.Context, run *featurerun.Run, is
 		Status: beadStatusInProgress, Assignee: beads.Actor,
 		Set: map[string]string{beads.MetaRun: run.ID, beads.MetaBranch: run.Branch, beads.MetaState: beads.MetaStateQueued},
 	}
+	// The commits an earlier run noted are not this run's.
+	if _, ok := issue.Metadata[beads.MetaCommits]; ok {
+		update.Unset = []string{beads.MetaCommits}
+	}
 	if err := s.guarded(ctx, run.BeadsDir, issue, update); err != nil {
 		entry.ClaimError = err.Error()
 		return fmt.Errorf("claiming %s: %w", issue.ID, err)
@@ -64,21 +66,49 @@ func (s *localFeatureService) claim(ctx context.Context, run *featurerun.Run, is
 	return nil
 }
 
-// release gives a bead the run holds its prior status and assignee back.
-// With keep set, the bead keeps what says where its work is: the run and
-// branch metadata, with singl.state=abandoned.
+// priorMetadata is the singl.* metadata to give back at a release, such as
+// the note of an abandoned run about where its work is. Metadata that this run
+// wrote itself is not it: the claim before has it then.
+func priorMetadata(run *featurerun.Run, entry *featurerun.Bead, issue *beads.Issue) map[string]string {
+	if issue.Metadata.String(beads.MetaRun) == run.ID {
+		if entry.Prior == nil {
+			return nil
+		}
+		return entry.Prior.Metadata
+	}
+	var out map[string]string
+	for _, key := range runMetadataKeys {
+		if value, ok := issue.Metadata[key]; ok {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[key] = fmt.Sprint(value)
+		}
+	}
+	return out
+}
+
+// release gives a bead the run holds its prior status, assignee and singl.*
+// metadata back. With keep set, the bead keeps what says where its work is:
+// the run's metadata, with singl.state=abandoned.
 func (s *localFeatureService) release(ctx context.Context, run *featurerun.Run, issue *beads.Issue, keep bool) error {
 	prior := run.Beads[issue.ID].Prior
 	update := beads.GuardedUpdate{
 		IfStatus: issue.Status, IfAssignee: issue.Assignee,
 		Status: prior.Status, Assignee: prior.Assignee,
-		Unset: runMetadataKeys,
 	}
 	if keep {
-		update.Unset = nil
 		update.Set = map[string]string{beads.MetaState: beads.MetaStateAbandoned}
-		if slices.Contains(issue.Labels, onBranchLabel) {
-			update.RemoveLabels = []string{onBranchLabel}
+		if slices.Contains(issue.Labels, beads.LabelOnBranch) {
+			update.RemoveLabels = []string{beads.LabelOnBranch}
+		}
+	} else {
+		update.Set = maps.Clone(prior.Metadata)
+		for _, key := range runMetadataKeys {
+			_, restored := prior.Metadata[key]
+			if _, set := issue.Metadata[key]; set && !restored {
+				update.Unset = append(update.Unset, key)
+			}
 		}
 	}
 	if err := s.guarded(ctx, run.BeadsDir, issue, update); err != nil {
@@ -107,6 +137,15 @@ func (s *localFeatureService) guarded(ctx context.Context, beadsDir string, issu
 		delete(metadata, k)
 	}
 	issue.Metadata = metadata
+	labels := slices.DeleteFunc(slices.Clone(issue.Labels), func(l string) bool {
+		return slices.Contains(u.RemoveLabels, l)
+	})
+	for _, label := range u.AddLabels {
+		if !slices.Contains(labels, label) {
+			labels = append(labels, label)
+		}
+	}
+	issue.Labels = labels
 	return nil
 }
 
@@ -123,32 +162,42 @@ func scopeProblem(err error) bool {
 // records why in ScopeError, nothing is claimed or released, and the view is
 // nil.
 func (s *localFeatureService) sync(ctx context.Context, run *featurerun.Run) (*featurerun.View, error) {
+	view, _, err := s.syncListing(ctx, run)
+	return view, err
+}
+
+// syncListing is sync that also returns the listing the view is of, with the
+// claims and releases made here in it.
+func (s *localFeatureService) syncListing(ctx context.Context, run *featurerun.Run) (*featurerun.View, []beads.Issue, error) {
 	issues, index, err := s.listing(ctx, run.BeadsDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if !run.State.Terminal() {
+		s.adoptFlows(run)
 	}
 	view, err := featurerun.Derive(run, issues)
 	switch {
 	case err != nil && !scopeProblem(err):
-		return nil, mapBeadsErr(err)
+		return nil, nil, mapBeadsErr(err)
 	case run.State.Terminal():
 		if err != nil {
 			run.ScopeError = err.Error()
 		}
-		return view, nil
+		return view, issues, nil
 	case err != nil:
 		run.ScopeError = err.Error()
-		return nil, s.runs.Put(run)
+		return nil, issues, s.runs.Put(run)
 	}
 	run.ScopeError = ""
 	if !run.Releasing {
 		s.followScope(ctx, run, view, index)
 		if view, err = featurerun.Derive(run, issues); err != nil {
-			return nil, mapBeadsErr(err)
+			return nil, nil, mapBeadsErr(err)
 		}
 	}
 	run.State, run.Progress = view.State, view.Progress
-	return view, s.runs.Put(run)
+	return view, issues, s.runs.Put(run)
 }
 
 // followScope applies section 2.3. A bd call that fails is recorded or

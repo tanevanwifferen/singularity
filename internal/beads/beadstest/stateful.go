@@ -272,7 +272,7 @@ func run(d *statefulData, args []string) int {
 	case "show":
 		id, _ := flagValue(args, "--id")
 		if i := find(d.Issues, id); i >= 0 {
-			return reply(d.Issues[i : i+1])
+			return reply([]beads.Issue{shown(d, d.Issues[i], slices.Contains(args, "--include-comments"))})
 		}
 		return bdError(1, "Issue %s not found", id)
 	}
@@ -299,6 +299,28 @@ func run(d *statefulData, args []string) int {
 		return update(&d.Issues[i], args)
 	}
 	return bdError(2, "unsupported: %v", args)
+}
+
+// shown is an issue in the shape of `bd show`: each dependency embeds the
+// issue depended on.
+func shown(d *statefulData, issue beads.Issue, comments bool) beads.Issue {
+	var deps []beads.Dependency
+	for _, dep := range issue.Dependencies {
+		out := beads.Dependency{ID: dep.TargetID(), DependencyType: dep.Kind()}
+		if i := find(d.Issues, dep.TargetID()); i >= 0 {
+			to := d.Issues[i]
+			out.Title, out.Status, out.IssueType, out.CloseReason = to.Title, to.Status, to.IssueType, to.CloseReason
+		}
+		deps = append(deps, out)
+	}
+	issue.Dependencies = deps
+	if comments {
+		for n, text := range d.Comments[issue.ID] {
+			issue.Comments = append(issue.Comments,
+				beads.Comment{ID: strconv.Itoa(n + 1), IssueID: issue.ID, Text: text})
+		}
+	}
+	return issue
 }
 
 func update(issue *beads.Issue, args []string) int {
@@ -331,6 +353,9 @@ func update(issue *beads.Issue, args []string) int {
 		}
 		if k, ok := strings.CutPrefix(a, "--unset-metadata="); ok {
 			delete(metadata, k)
+		}
+		if label, ok := strings.CutPrefix(a, "--add-label="); ok && !slices.Contains(issue.Labels, label) {
+			issue.Labels = append(slices.Clone(issue.Labels), label)
 		}
 		if label, ok := strings.CutPrefix(a, "--remove-label="); ok {
 			issue.Labels = slices.DeleteFunc(issue.Labels, func(l string) bool { return l == label })

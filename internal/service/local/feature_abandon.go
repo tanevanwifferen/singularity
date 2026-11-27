@@ -16,8 +16,8 @@ import (
 )
 
 // releaseAll releases every bead the run still holds. Beads it claimed once
-// and does not hold any more are left as they are. A bead with work on the
-// branch, or a failed flow, gets a comment that says where the work is.
+// and does not hold any more are left as they are. A bead that a flow worked
+// on (done, failed or still in it) gets a comment that says where the work is.
 // err is what could not be released; running it again retries just that.
 // A comment that fails is only a warning, which carries its text: a second
 // run would not come back to a bead that is released.
@@ -37,7 +37,9 @@ func (s *localFeatureService) releaseAll(ctx context.Context, run *featurerun.Ru
 			done.left = append(done.left, featurerun.LeftBead{Bead: id, Why: notHeld(issue)})
 			continue
 		}
-		worked := entry.Done() || entry.State == beads.GraphFailed
+		// Done, failed, or in a flow that was cancelled just now: all of
+		// them may have work on the branch or in its worktrees.
+		worked := entry.State != ""
 		if err := s.release(ctx, run, issue, worked); err != nil {
 			problems = append(problems, err)
 			continue
@@ -106,10 +108,8 @@ func (s *localFeatureService) Abandon(ctx context.Context, target service.BeadsT
 		}
 		ctx := context.WithoutCancel(ctx)
 		// First, so that no agent works on a bead that is given back.
-		if flowID := s.liveFlow(run); flowID != "" {
-			if err := s.flows.Cancel(flowID); err != nil {
-				return mapFlowErr(err)
-			}
+		if err := s.stopFlows(run); err != nil {
+			return err
 		}
 		// Stored first: from here on the sweep claims nothing.
 		run.Releasing = true

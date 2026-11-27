@@ -95,6 +95,16 @@ func fmtFeatureStatus(res *api.FeatureStatus) string {
 			fmt.Fprintf(&out, "%s: %s\n", line.label, strings.Join(line.ids, ", "))
 		}
 	}
+	for _, f := range res.Flows {
+		fmt.Fprintf(&out, "Flow %s: %s, %d round(s), %s", f.ID, f.State, f.Rounds, strings.Join(f.BeadIDs, ", "))
+		if f.CommitTaskID != "" {
+			fmt.Fprintf(&out, " · commit step %s %s", f.CommitTaskID, f.CommitState)
+		}
+		if !f.Settled {
+			out.WriteString(" · not settled")
+		}
+		out.WriteString("\n")
+	}
 	if run.ScopeError != "" {
 		return out.String()
 	}

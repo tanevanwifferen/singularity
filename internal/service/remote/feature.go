@@ -28,6 +28,15 @@ func (s *remoteFeatureService) List(ctx context.Context, t service.BeadsTarget, 
 	return s.c.FeatureList(ctx, api.FeatureListRequest{BeadsTarget: t, States: states})
 }
 
+func (s *remoteFeatureService) Flow(ctx context.Context, t service.BeadsTarget, run string, ids []string,
+	req service.FlowStartRequest) (*service.FeatureFlowResult, error) {
+	return s.c.FeatureFlow(ctx, api.FeatureFlowRequest{BeadsTarget: t, Run: run, Beads: ids, Flow: req})
+}
+
+func (s *remoteFeatureService) Progress(ctx context.Context, t service.BeadsTarget, run string) (*service.FeatureProgress, error) {
+	return s.c.FeatureProgress(ctx, api.FeatureRunRequest{BeadsTarget: t, Run: run})
+}
+
 func (s *remoteFeatureService) Abandon(ctx context.Context, t service.BeadsTarget, run string, removeWorkflow bool) (*service.FeatureAbandonResult, error) {
 	return s.c.FeatureAbandon(ctx, api.FeatureAbandonRequest{BeadsTarget: t, Run: run, RemoveWorkflow: removeWorkflow})
 }

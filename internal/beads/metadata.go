@@ -53,6 +53,9 @@ const (
 	MetaRun    = "singl.run"
 	MetaBranch = "singl.branch"
 	MetaState  = "singl.state"
+	// MetaCommits names, as repo@hash, the commits of a bead that is done on
+	// a run's branch.
+	MetaCommits = "singl.commits"
 
 	metaStateAbandoned = "abandoned"
 	metaStateLanded    = "landed"

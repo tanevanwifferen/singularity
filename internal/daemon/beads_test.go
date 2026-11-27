@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/beadsync"
@@ -88,5 +89,27 @@ func TestDecoratorRecordsHeadsOnce(t *testing.T) {
 	decorate(context.Background(), task)
 	if len(heads) != 0 {
 		t.Errorf("a retry recorded heads again: %v", heads)
+	}
+}
+
+// An agent of a feature run's flow is told that it works in the run.
+func TestDecoratorNamesTheFeatureRun(t *testing.T) {
+	host, dir := &contextHost{}, t.TempDir()
+	flows := oneFlow{flow.Flow{ID: "f1", QueueID: "flow-f1", WorkDir: dir, BeadsDir: "/p/.beads", RunID: "fr7"}}
+	decorate := beadsDecorator(host, headLog{}, flows)
+	paragraph, _ := decorate(context.Background(), queue.Task{ID: "t1", QueueID: "flow-f1", WorkDir: dir})
+	for _, want := range []string{"paragraph\n\nYou work in feature run fr7.", "--deps discovered-from:<bead>",
+		"Do not close, reopen or reassign"} {
+		if !strings.Contains(paragraph, want) {
+			t.Errorf("paragraph lacks %q: %q", want, paragraph)
+		}
+	}
+	if host.beadsDir != "/p/.beads" {
+		t.Errorf("beads dir = %q", host.beadsDir)
+	}
+	// Somebody else's task in that queue is not of the run.
+	if paragraph, _ := decorate(context.Background(),
+		queue.Task{ID: "t2", QueueID: "flow-f1", WorkDir: "/elsewhere"}); paragraph != "paragraph" {
+		t.Errorf("a stranger's paragraph = %q", paragraph)
 	}
 }

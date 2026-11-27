@@ -19,8 +19,10 @@ import (
 type localQueueService struct {
 	mgr   *queue.Manager
 	beads *localBeadsService
-	// runs are the feature runs, whose worktrees take no plain task.
-	runs *featurerun.Registry
+	// runs are the feature runs, whose worktrees take no plain task, and
+	// feature is what guards a retry of a task there.
+	runs    *featurerun.Registry
+	feature *localFeatureService
 }
 
 // Add submits a batch of task specs as one atomic unit.
@@ -142,7 +144,8 @@ func (s *localQueueService) CancelQueue(ctx context.Context, queueID string) err
 	return mapQueueErr(s.mgr.CancelQueue(queueID))
 }
 
-// Retry puts a failed, cancelled, skipped or done task back in line.
+// Retry puts a failed, cancelled, skipped or done task back in line. A
+// feature run may refuse it (feature_retry.go).
 func (s *localQueueService) Retry(ctx context.Context, taskID string) error {
 	if err := checkCtx(ctx); err != nil {
 		return err
@@ -150,7 +153,7 @@ func (s *localQueueService) Retry(ctx context.Context, taskID string) error {
 	if s.mgr == nil {
 		return service.ErrUnavailable
 	}
-	return mapQueueErr(s.mgr.Retry(taskID))
+	return s.feature.retryTask(taskID, func() error { return mapQueueErr(s.mgr.Retry(taskID)) })
 }
 
 // Answer delivers the operator's reply to a task waiting for input. Inert

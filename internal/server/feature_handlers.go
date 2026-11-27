@@ -48,6 +48,43 @@ func (s *Server) handleFeatureStatus(w http.ResponseWriter, r *http.Request) {
 	s.beadsReply(w, res, err)
 }
 
+// handleFeatureFlow handles POST /api/feature/flow.
+func (s *Server) handleFeatureFlow(w http.ResponseWriter, r *http.Request) {
+	var req api.FeatureFlowRequest
+	if !s.beadsPost(w, r, &req, &req.BeadsTarget) || !s.requireRun(w, req.Run) {
+		return
+	}
+	if len(req.Beads) == 0 {
+		s.writeCoded(w, api.ErrCodeBadRequest, "beads required")
+		return
+	}
+	if !s.requireBeadIDs(w, req.Beads...) {
+		return
+	}
+	// An empty work_dir stays empty: it means the run's workflow dir.
+	if dir := req.Flow.WorkDir; dir != "" {
+		cleaned, err := s.validateRepoPath(dir)
+		if err != nil || !filepath.IsAbs(cleaned) {
+			s.writeCoded(w, api.ErrCodeBadRequest, "invalid work_dir: an absolute path is required")
+			return
+		}
+		req.Flow.WorkDir = cleaned
+	}
+	res, err := s.Services.Feature.Flow(r.Context(), req.BeadsTarget, req.Run, req.Beads, req.Flow)
+	s.beadsReply(w, res, err)
+}
+
+// handleFeatureProgress handles POST /api/feature/progress. Like status it
+// may bring the run up to date.
+func (s *Server) handleFeatureProgress(w http.ResponseWriter, r *http.Request) {
+	var req api.FeatureRunRequest
+	if !s.beadsPost(w, r, &req, &req.BeadsTarget) || !s.requireRun(w, req.Run) {
+		return
+	}
+	res, err := s.Services.Feature.Progress(r.Context(), req.BeadsTarget, req.Run)
+	s.beadsReply(w, res, err)
+}
+
 // handleFeatureList handles POST /api/feature/list.
 func (s *Server) handleFeatureList(w http.ResponseWriter, r *http.Request) {
 	var req api.FeatureListRequest

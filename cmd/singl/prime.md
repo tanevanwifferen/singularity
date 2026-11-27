@@ -406,7 +406,8 @@ whether or not you are waiting:
 | should close, but bd refuses (a blocker or open child added during the work, another actor took it) | stays `in_progress`; a comment gives bd's reason, the commit and the `beads close --force` command. Not retried by itself |
 
 A `flow continue` or `queue retry` is reported again when it ends again, so a
-later success closes the bead. `flow show|list` and `queue show|list` carry
+later success closes the bead (a flow of a feature run closes nothing, and
+limits `queue retry`: step 2d). `flow show|list` and `queue show|list` carry
 the bead id (`bead_id` in JSON). Agents that flows and queued tasks spawn in a
 `ready` repo are told so at the end of their prompt (the project, the beads
 directory, `bd prime`, and to file follow-ups with `bd create` instead of
@@ -457,9 +458,11 @@ for Y's children: all of them, or one with the `any-children` gate, and not at
 all when Y has none. So `bd ready` may offer a bead that the graph calls
 `waiting`, and a cycle through `waits-for` that the graph refuses need not be a
 deadlock in bd. Keep the graph's order; if the cycle is wrong, report it to the
-owner or fix the edge.
+owner or fix the edge. `feature flow` starts a bead only when both readings
+allow it.
 
-You can use the graph now with plain `flow start --bead`: take the lowest
+For a whole feature, use a feature run (step 2d). Without one, you can use
+the graph with plain `flow start --bead`: take the lowest
 layer's `ready` beads, run one flow per bead on your workflow's worktree, one
 at a time, and run `beads graph` again after each. A bead closes only after its
 flow's commit step, which `flow wait` does not wait for, so wait for the commit
@@ -469,62 +472,6 @@ own `blocks` / `conditional-blocks` dependency is open, or when another actor
 holds it. It does not look at `waits-for`, children, parents or `defer_until`.
 The bead of a bare epic has no work of its own: close it yourself once all it
 needs is closed.
-
-**Feature runs.** A feature run binds one target bead (usually an epic) to one
-workflow, and claims the target and everything it needs, so that no other run
-or plain flow takes those beads. **This version has no `feature flow`,
-`feature wait` or `feature land` yet: a run claims and tracks its beads, but it
-takes no flows.** While a run lives, `flow start` and `queue add` are refused
-(`CONFLICT`) with a `--workdir` inside its workflow, and `--bead` is refused
-for a bead it holds. So to build a feature now, use plain `flow start --bead`
-as above, and start a run only when the user asks for one.
-
-```
-singl --json feature start   --project proj-x --target x-e1 [--branch B] [--base-dir D] [--rules-file F] [--no-overlap]
-# → {"project":..,"beads_dir":..,"resolved_from":"flag","run":{"id":"fr1","state":"active","branch":..,
-#     "workflow_dir":..,"slot":null,"base":{"api":{"ref":"main","commit":..}}},
-#    "claimed":[..],"not_claimed":[{"bead":"x-d1","why":"decision"}],"warnings":[]}
-singl --json feature status  --run fr1
-singl --json feature list    [--project proj-x] [--state active,ready_to_land]
-singl --json feature abandon --run fr1 [--remove-workflow]
-```
-
-- `start` creates the workflow itself (do not run `workflows create` first). It
-  cuts the branch from the **local** default branch of every repo, not from
-  origin (a warning says when local is behind); the default name is
-  `feat/<target>-<title>`. It claims every `open` bead of the scope that nobody
-  holds: `in_progress`, assignee `singularity`, metadata `singl.run`,
-  `singl.branch`, `singl.state=queued`. `not_claimed` gives the reason for the
-  rest (a decision, held by a run or actor, a status that is not `open`, a bd
-  record that is no work). Closed beads are in neither list. `CONFLICT`: the
-  target is closed, held, not claimable or has a run already; the branch
-  exists; a dependency cycle; with `--no-overlap`, a bead of the graph that
-  another run holds. A failed start leaves nothing behind. If its undo fails
-  too, the error names the run that is kept; `abandon` it.
-- `status` is the graph of the target with the run's states, plus `run`
-  (`state`, `default_moved`: per repo, commits on the default branch that the
-  run's branch lacks), `next` (`ready`, `needs_decision`, `blocked_by_run`,
-  `failed`), `flows`, `scope_log` and `progress`. In a run, `ready` means the
-  run holds the bead; a bead it does not hold is `waiting`, with a
-  `not_claimed` warning that says why. The scope is **live**: on every
-  `status`, and every 30 s in the daemon, a bead that joins the graph is
-  claimed (`added_by: "sweep"`, "Added since start") and one that leaves gets
-  its prior status and assignee back, both logged in `scope_log`. So `status`
-  can write to bd. A cycle sets `run.scope_error`; then `beads` is empty and
-  nothing is claimed until the edge is fixed. Run states: `active`, `waiting`
-  (for a decision, another run or a bead it cannot claim), `stopped`,
-  `ready_to_land`, `abandoned`.
-- `abandon` gives every bead the run still holds its prior status and assignee
-  back. A bead somebody else took, or that is closed, is left alone (`left`).
-  The branch and worktrees are kept and `remove_command` removes them;
-  `--remove-workflow` does that at once, deleting the branch locally and on
-  origin together with uncommitted work (it asks first on a terminal, and does
-  not ask a script). Never abandon a run without the user's approval. If a
-  bead cannot be released the command exits `1` and the run stays; run it
-  again.
-- `start` needs `--project` (or `--repo`); `status` and `abandon` take it only
-  as a check. No feature verb uses the cwd. Exit `0` ok, `1` error (unknown run:
-  `NOT_FOUND`), `2` usage.
 
 Every answer says what it resolved: JSON carries `project` (handle, empty for
 a repo outside any project), `beads_dir` (absolute) and `resolved_from`
@@ -548,6 +495,179 @@ the user's consent. `init` runs `bd init --non-interactive` in the main
 repository root, and bd also writes `AGENTS.md`, `CLAUDE.md`, agent config
 directories and git hooks. `install` runs on the host `singl` runs on, and a
 command that may prompt is refused without a terminal.
+
+**2d — a feature, as one run.** To build a feature from beads, take one
+target bead (usually an epic). Its feature run holds everything below it, on
+one branch.
+
+1. **Read the graph first.** `singl --json beads graph --project P --id T`.
+   Check `overlaps` (beads another run holds), `needs_decision` and
+   `warnings`. Overlaps: work around them, or ask the owner to make the shared
+   bead its own small feature and land it first. Open decisions: ask the owner
+   **now**, before you start. Do not decide for them.
+2. **Start the run.** `singl --json feature start --project P --target T`.
+3. **Split the graph into flows.** You decide this, not the daemon.
+   - Group small beads that touch the same files or the same concept, and
+     whose acceptance criteria one reviewer can check in one pass (about 2-4
+     beads, under ~400 changed lines together).
+   - Give a bead its **own flow** when it is big, risky, or hard to review:
+     database migrations, dependency or lockfile upgrades, security or
+     permission logic, public API changes, wide refactors.
+   - Never group beads from different layers unless the later bead needs only
+     the earlier bead, and both are small.
+   - Never group a migration with the code that uses it.
+4. **Order.** Lower layers first. Within a layer, the riskiest first (fail
+   early), then the ones that unblock the most beads.
+5. **Run one flow at a time.** `singl --json feature flow --run R --beads a,b`
+   then `singl --json feature wait --run R --timeout 7200` (not `flow wait`).
+   Exit `0`: read `feature status`, choose the next flow. A bead back at
+   `ready` (`not_attempted`) goes into the next flow. On `waiting_human`,
+   answer only from the beads, the house rules and the closed decisions;
+   anything else goes to the owner. Then wait again.
+6. **A rejected or errored flow:** read `flow show`. Then use `flow continue
+   --id F [--rounds N]` when the findings converge. Never start a new flow for
+   the same beads, never fix by hand, never commit. If the goal itself was
+   wrong (a bead's text is wrong), fix the bead text with `beads update`, then
+   `flow cancel`, then a new `feature flow`. When only the commit step failed,
+   retry it (`queue retry`; the reason names the task) **before any other flow
+   of the run starts or goes on**: after that the retry is refused. If the
+   retry does not help, give those beads the **next** flow, so that its commit
+   step commits their work and marks them. If another flow commits that work
+   first, a later flow for those beads makes no new commit and they stay
+   `failed`: report that to the owner. A failed flow leaves its changes
+   uncommitted in the tree, and the commit step of the **next** flow commits
+   whatever is there. So continue a failed flow before you start another one
+   when you can; `feature flow` answers a warning when the tree is dirty, and
+   one when it makes a retry impossible. Its agents are told not to remove
+   another bead's uncommitted work without asking; answer such a question only
+   from the beads and the run's records, else ask the owner.
+7. **Review findings.** For each finding of an accepted flow (minor ones
+   included), decide:
+   - It must be fixed before the feature ships → `beads create … --deps
+     discovered-from:<bead>` and `beads dep add --id <target> --on <new>`.
+     The new bead joins the graph at the next sweep. While it blocks an epic
+     target, bd holds every child of that epic, so `feature flow` refuses
+     them: put the new bead in the next flow (it may share that flow with a
+     child).
+   - Otherwise → `beads create … --deps discovered-from:<bead>`, outside the
+     graph.
+8. **Stopped** (a bead failed and nothing else can run): report to the owner
+   the failed bead, its flow, the last findings and the branch. Do not abandon
+   on your own. At `ready_to_land`, report that to the owner too: **this
+   version has no `feature land`**.
+
+Never: run two flows in one run at the same time; `flow start` or `queue add`
+in a run's worktree; work on a bead outside the graph in a run; implement a
+`needs_decision` bead or guess a decision; close, reopen or reassign a run's
+beads with `beads close/update`; resolve merge conflicts yourself; push or
+deploy; `feature abandon` without the owner's approval.
+
+```
+singl --json feature start   --project proj-x --target x-e1 [--branch B] [--base-dir D] [--rules-file F] [--no-overlap]
+# → {"project":..,"beads_dir":..,"resolved_from":"flag","run":{"id":"fr1","state":"active","branch":..,
+#     "workflow_dir":..,"slot":null,"base":{"api":{"ref":"main","commit":..}}},
+#    "claimed":[..],"not_claimed":[{"bead":"x-d1","why":"decision"}],"warnings":[]}
+singl --json feature flow    --run fr1 --beads x-e1.1,x-e1.2 [--prompt "extra"] [--workdir <dir in the workflow>] \
+  [--review-prompt T] [--max-rounds 3] [--effort E] [--timeout 1800]      # and every other `flow start` flag
+# → the flow record, as for `flow start`, with "run_id", "bead_ids", "project" and "warnings"
+singl --json feature wait    --run fr1 [--timeout SECS] [--interval 5]
+# → {"outcome":"idle","run":{..,"state":"active"},"flow":{..},"waiting":[],"next":{"ready":[..],..},"timed_out":false}
+singl --json feature status  --run fr1
+singl --json feature list    [--project proj-x] [--state active,ready_to_land]
+singl --json feature abandon --run fr1 [--remove-workflow]
+```
+
+- `start` creates the workflow itself (do not run `workflows create` first). It
+  cuts the branch from the **local** default branch of every repo, not from
+  origin (a warning says when local is behind); the default name is
+  `feat/<target>-<title>`. It claims every `open` bead of the scope that nobody
+  holds: `in_progress`, assignee `singularity`, metadata `singl.run`,
+  `singl.branch`, `singl.state=queued`. `not_claimed` gives the reason for the
+  rest (a decision, held by a run or actor, a status that is not `open`, a bd
+  record that is no work). Closed beads are in neither list. `CONFLICT`: the
+  target is closed, held, not claimable or has a run already; the branch
+  exists; a dependency cycle; with `--no-overlap`, a bead of the graph that
+  another run holds. A failed start leaves nothing behind. If its undo fails
+  too, the error names the run that is kept; `abandon` it.
+- `flow` is one adversarial review flow for several beads. The daemon builds
+  the goal: each bead (with the owner's answer on each closed decision it
+  needs), what is on the branch already, the beads left for later, the run's
+  house rules (`--rules-file`) and your `--prompt`. Every bead must be `ready`
+  or `failed`, or need only beads that are done or in `--beads`. **Ready here
+  means ready by the graph's rule and by bd's:** a `waits-for` that only one
+  of them accepts, a blocked or deferred parent, and the other hold warnings
+  of `beads graph` refuse the bead, and the message says that the two readings
+  disagree. `CONFLICT` also for: another flow of the run that is live (its
+  commit step included) or whose end is not written yet; a bead that is
+  `closed`, `needs_decision`, `blocked_by_run`, `held`, `in_flow`,
+  `done_on_branch` or not held by the run; the epic target, which has no flow
+  of its own; a run that is not `active`, `stopped` or `land_failed`; a
+  dependency cycle. `--workdir` outside the workflow is `BAD_REQUEST`. There
+  is no `--bead` or `--jira`.
+- The reviewer of such a flow judges each bead (`verdict.beads` in `flow
+  show`): `met`, `not_met` or `not_attempted`. An accept with a `not_met` or a
+  missing bead, or with every bead `not_attempted`, is a **reject**, and the
+  flow goes on as after any reject. After an accept and its commit step, each
+  `met` bead is `done_on_branch`: it stays `in_progress` in bd with the label
+  `singl:on-branch`, metadata `singl.state=done_on_branch` and `singl.commits`
+  (`repo@hash`), and a comment. It counts as done for the rest of the run and
+  closes only when the feature lands. A `not_attempted` bead is `ready` again.
+  A flow that ends otherwise, whose commit step fails, or that made **no new
+  commit** leaves its beads `failed`, each with a comment.
+- `flow continue` (and `flow retry-step`) work on a run's flow while the run
+  has no other flow at work and the flow's beads are still its own; the beads
+  go from `failed` back to `in_flow`. A bead that a later flow took, or one
+  that is done on the branch, refuses it. `flow remove` waits until the end is
+  written. When another flow has worked since this one did, only commits made
+  **after** the continue count as its own: if its work is on the branch
+  already and the new rounds add nothing, the beads are `failed` (no new
+  commit).
+- `queue retry` of a run flow's task is `CONFLICT`, with one exception: the
+  commit step of an accepted flow, while no other flow of the run is live or
+  unwritten and none has started or gone on since. For any other step use
+  `flow retry-step` or `flow continue`. A retry of an older task whose work
+  dir is in a live run's workflow is refused too, and so is one of a task of
+  an ended run's flow.
+- `wait` blocks until the run's current flow has ended **and** its end is
+  written: the commit step has settled and the beads are marked. The current
+  flow is the live one, else the one that started or went on last. Exit `0` only
+  for `outcome` `idle` (no live flow; the last one was accepted, or there was
+  none; `run.state` says what is next). Exit `1`: `flow_failed` (rejected,
+  errored, cancelled, commit step failed, or no new commit; `reason` says
+  which), `waiting_human` (returns early; `waiting` names each task and
+  question) and `timeout` (`timed_out: true`; `reason` says when bd refuses the
+  marks, which the daemon retries). The default timeout is none.
+- `status` is the graph of the target with the run's states, plus `run`
+  (`state`, `default_moved`: per repo, commits on the default branch that the
+  run's branch lacks), `next` (`ready`, `needs_decision`, `blocked_by_run`,
+  `failed`), `flows` (with `bead_ids`, `rounds`, the commit task and
+  `settled`), `scope_log` and `progress`. A done bead has its `flow` and
+  `commits`. In a run, `ready` means the run holds the bead; a bead it does
+  not hold is `waiting`, with a `not_claimed` warning that says why. The scope
+  is **live**: on every `status`, and every 30 s in the daemon, a bead that
+  joins the graph is claimed (`added_by: "sweep"`, "Added since start") and one
+  that leaves gets its prior status, assignee and `singl.*` metadata back, both
+  logged in `scope_log`. So `status` can write to bd. A cycle sets
+  `run.scope_error`; then `beads` is empty, nothing is claimed and no flow
+  starts until the edge is fixed. Run states: `active`, `waiting` (for a
+  decision, another run or a bead it cannot claim), `stopped`,
+  `ready_to_land`, `abandoned`.
+- `abandon` cancels the live flow (or its commit step) and gives every bead the
+  run still holds its prior status and assignee back. A bead with work (done,
+  failed or in a flow) keeps `singl.run` and `singl.branch`, gets
+  `singl.state=abandoned` and a comment that says where the work is. A bead
+  somebody else took, or that is closed, is left alone (`left`). The branch and
+  worktrees are kept and `remove_command` removes them; `--remove-workflow`
+  does that at once, deleting the branch locally and on origin together with
+  uncommitted work (it asks first on a terminal, and does not ask a script).
+  Never abandon a run without the user's approval. If a bead cannot be
+  released the command exits `1` and the run stays; run it again.
+- While a run lives, `flow start` and `queue add` are refused (`CONFLICT`) with
+  a `--workdir` inside its workflow, so is `flow continue` of an older flow
+  there, and `--bead` is refused for a bead the run holds.
+- `start` needs `--project` (or `--repo`); the other verbs take it only as a
+  check. No feature verb uses the cwd. Exit `0` ok, `1` error (unknown run or
+  bead: `NOT_FOUND`), `2` usage.
 
 **3 — wait for the queue, then read the results.** `queue wait` blocks by
 polling the daemon (no streaming) and fully supports `--json`:
@@ -612,7 +732,7 @@ task, not a follow-up message.
 Steering a queue in flight:
 
 ```
-singl queue retry  --id <task-id>                   # requeue a failed/cancelled/skipped task
+singl queue retry  --id <task-id>                   # requeue a failed/cancelled/skipped task (feature runs limit it, step 2d)
 singl queue cancel --id <task-id>                   # or --queue <id> for the whole queue
 singl queue pause  --queue <id>                     # stop dispatching new tasks; running ones continue
 singl queue resume --queue <id>
@@ -886,7 +1006,7 @@ idempotent for the repos that already cleaned.
 | `forge` | info auth provider | `--repo` |
 | `jira` | search get mine create update comment link ai | `--jql` `--key` `--project` `--type` `--summary` `--desc` `--field` `--value` `--body` `--from` `--to` |
 | `jira ai` | refine stories review | `--key` `--repo` `--focus` `--instruction` `--project` |
-| `feature` | start status list abandon | `--project` `--repo` `--target` `--branch` `--base-dir` `--rules-file` `--no-overlap` (start) `--run` (status, abandon) `--state` (list) `--remove-workflow` (abandon) |
+| `feature` | start flow wait status list abandon | `--project` `--repo` `--target` `--branch` `--base-dir` `--rules-file` `--no-overlap` (start) `--run` (all but start, list) `--beads` `--prompt` `--workdir` and the other `flow start` flags except `--jira` `--bead` (flow) `--timeout` `--interval` (wait) `--state` (list) `--remove-workflow` (abandon) |
 | `beads` | list ready show create update close comment dep status install init | `--project` `--repo` `--id` `--status` `--priority` `--label` `--assignee` `--limit` `--title` `--description` `--type` `--labels` `--deps` `--repo-name` `--reason` `--force` `--body` `--on` `--prefix` `--viewer` `--run` (`dep add`, `dep remove`) |
 
 Streaming (blocking) commands: `agents watch`, `agents watch-all`, `agents chat`,

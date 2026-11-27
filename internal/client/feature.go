@@ -34,6 +34,24 @@ func (c *Client) FeatureList(ctx context.Context, req api.FeatureListRequest) (*
 	return &res, nil
 }
 
+// FeatureFlow calls Feature.Flow.
+func (c *Client) FeatureFlow(ctx context.Context, req api.FeatureFlowRequest) (*api.FeatureFlowResult, error) {
+	var res api.FeatureFlowResult
+	if err := c.post(ctx, "/api/feature/flow", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// FeatureProgress calls Feature.Progress.
+func (c *Client) FeatureProgress(ctx context.Context, req api.FeatureRunRequest) (*api.FeatureProgress, error) {
+	var res api.FeatureProgress
+	if err := c.post(ctx, "/api/feature/progress", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // FeatureAbandon calls Feature.Abandon.
 func (c *Client) FeatureAbandon(ctx context.Context, req api.FeatureAbandonRequest) (*api.FeatureAbandonResult, error) {
 	var res api.FeatureAbandonResult

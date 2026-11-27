@@ -1186,8 +1186,11 @@ Code: `internal/featurerun` (record, store, registry, the pure view),
     no cwd, `SINGL_REPO` or `.singl.json` (against note 14, as §3 says).
     `start` needs one. For `status` and `abandon` it is optional (the §3.4 and
     §3.7 examples have none), and a wrong project is `BAD_REQUEST`.
-    `resolved_from` is `flag`. For `list` with no filter, it, `project` and
-    `beads_dir` are empty.
+    `resolved_from` is `flag`. For `list` with no filter, it and `project` are
+    empty. `beads_dir`, with a filter or without, is set when every listed run
+    has the same one, and is empty otherwise (also for an empty list).
+    (Corrected in M3, see note 68: M2 said that `beads_dir` is always empty
+    without a filter.)
 41. JSON beyond the examples: `run` of `status` also has `project`,
     `workflow_dir`, `base`, `scope_error` and `release_error`. Its beads are
     graph beads plus `flow`, `commits`, `added_by` and `note`. `flows` is `[]`
@@ -1210,3 +1213,216 @@ Code: `internal/featurerun` (record, store, registry, the pure view),
     `UNAVAILABLE`: a run kept in memory only would leave claims in bd after a
     restart. If the daemon dies during a start, the record is there, and the
     sweep finishes the claims.
+
+### M3: `feature flow`, bead verdicts, mark on branch, `feature wait`
+
+Code: `internal/featurerun/readiness.go`, `internal/beads/graph_readings.go`,
+`internal/flow/verdict_beads.go`, `run_goal.go`, `internal/beadsync/run.go`,
+`internal/service/local/feature_flow.go`, `feature_flows.go`,
+`feature_settle.go`, `feature_progress.go`, `feature_retry.go`,
+`cmd/singl/cmd_feature_flow.go`, `cmd_feature_wait.go`. Numbers go on from M2.
+
+**Open points for the owner**
+
+47. **OPEN: how to read `waits-for` (note 18).** Not decided. `feature flow`
+    takes a bead only when both readings allow it: the plan's (§3.3: every
+    needed bead is done or in `--beads`) and bd's (nothing that makes
+    `bd ready` leave it out). Beads in one `--beads` set count as done for one
+    another in both readings, and so do beads that are `done_on_branch`. When
+    the two disagree, the refusal says "the two readings of X disagree" and
+    which side holds what. The rule is the one function `flowReadiness`
+    (`internal/featurerun/readiness.go`). A choice changes that function: for
+    the plan's reading, drop bd's holds that come from a waits-for gate (the
+    codes `waits_for_gate`, and `parent_blocked` when the parent's hold is a
+    gate); for bd's reading, drop the plan's `waits-for` edges. Two limits:
+    the graph's states, layers, cycle check and the run state still read
+    `waits-for` as the plan does (M1), so bd's reading also needs a change
+    there, because a run with no `ready` bead is `waiting` and takes no flow.
+    And with "both", a bead that only one reading allows can be done only
+    together with the bead in dispute, or after the edge is fixed.
+    The same function names every other disagreement: whenever one side holds
+    something that the other does not, the refusal gives each side's own
+    holds, so that none shows up only at the next try. One such case is not
+    about `waits-for`: for a sub-epic with an open child the plan waits on the
+    parent-child edge, and bd has no hold.
+48. **OPEN: a blocker on the epic target holds all children.** "Both readings"
+    also covers bd's other rules (`parent_blocked`, `deferred_until`). §7.1
+    step 7 (and §7.3 step 7) add a finding as a blocker of the target. bd then
+    leaves **every** child of that epic out of `bd ready` (tested with real bd;
+    note 5). So `feature flow` refuses the other children until the new bead is
+    `done_on_branch` or is in the same `--beads`. §7.3 still works, because it
+    puts `.7` into the flow with `.6`. prime.md tells the orchestrator. (bd
+    itself refuses a block of an epic on its own descendant.) If the owner
+    wants only the plan's rule for these, it is the same function.
+49. **OPEN: leftovers of a failed flow.** The work of a rejected flow stays
+    uncommitted in the tree, and so does accepted work whose commit step
+    failed. §3.3 does not say what a later flow does with it, and its commit
+    step commits whatever is there. M3 does not refuse such a flow, because
+    §7.1 step 6 (fix the bead text, cancel, new flow) needs it. The answer has
+    a warning. The goal has a section "Uncommitted changes from earlier work"
+    that tells the agents, the reviewer included: which earlier flows marked
+    nothing, with their beads and how they ended; to keep or fix what belongs
+    to the beads of this flow; and not to remove, revert or rewrite another
+    bead's work without asking. Any uncommitted or untracked file counts. The
+    daemon cannot tell which file is whose.
+    **Accepted work whose commit step failed:** its beads are `failed`. The
+    cheap way out is `queue retry` of the commit step, which is possible only
+    until another flow of the run starts or goes on (note 62). `feature flow`
+    for other beads then warns that the retry is lost. A later flow's commit
+    step may commit that work with its own; the beads stay `failed`, because a
+    commit of another flow never counts (note 59). A flow that takes them is
+    marked only when it makes a new commit. So it works while the work is
+    uncommitted. If another flow committed the work already, such a flow makes
+    no new commit, and only the owner can settle the beads (for example `beads
+    close --force`). prime.md therefore says to retry at once, and else to give
+    those beads the next flow. The owner may want more: refuse a flow that does
+    not take them while the tree is dirty.
+50. **A sub-epic is a normal bead** (note 28). When its children did all its
+    work, a flow on it makes no commit, so it ends `failed` (note 60). Only
+    the epic *target* is done by derivation.
+
+**`feature flow`**
+
+51. **A `failed` bead may go into a new flow.** §3.3 does not list it. A
+    `stopped` run's fix flow and §7.1 step 6 need it. The older flow can then
+    not be continued (note 62).
+52. Checks, in this order: the run has not ended, is not landing and is not
+    being abandoned; no other flow of the run is at work; the scope can be
+    computed; every ID exists (`NOT_FOUND`); every bead passes (one `CONFLICT`
+    names all that do not; a bead outside the scope is `CONFLICT` too); the run
+    is `active`, `stopped` or `land_failed`; the work dir is in the workflow
+    (`BAD_REQUEST`). The run state comes after the beads, because the bead
+    message says more. The epic target is refused by name. A bead named twice
+    counts once. No `--beads` flag is a usage error (exit `2`); an empty one is
+    `BAD_REQUEST`.
+53. **One live flow** is more than "not terminal". An accepted flow is live
+    until its commit step has ended: the commit agent works in the same tree.
+    A flow that has ended but whose end is not written yet (note 58) also keeps
+    the next one out. `flow remove` is refused until then. A flow that the run
+    record lacks (the daemon died between the two saves) is adopted by its
+    `run_id`.
+54. **Goal.** `GoalFromBead` now adds "Decided: <close reason>" under a closed
+    `decision` dependency (§6d), for plain `--bead` work too; only direct
+    dependencies have it. "Not in this flow" leaves out the target, decisions,
+    bd records, and closed and done beads. House rules are the run's
+    `--rules-file` only; the project's rules are M4. Hashes have 12 characters.
+    The flow has no `bead_id`; its title is "fr1: a, b" unless `--title` is
+    given.
+55. The goal says "stop and ask", and every work prompt said that no user
+    answers and not to wait. For a run flow, the implement and fix prompts now
+    allow that one kind of question. Agents of run flows also get the paragraph
+    of §4 ("you work in feature run fr1 …").
+
+**Verdict**
+
+56. The table is as in §3.3. Further cases, all against the work: an unknown
+    `result` is `not_met`; one bead with two different results is `not_met`; a
+    `beads` value that is not a list of objects counts as no list; entries for
+    other beads are dropped. With "all `not_attempted`" there is one finding
+    for each bead. An `accept` with a blocker or major finding is a reject as
+    before, with no extra findings. Flows outside a run read no `beads`.
+57. The commit step's prompt has the whole goal, also after a partial accept,
+    so its commit message can name a bead that was not attempted.
+
+**Mark on branch**
+
+58. The lifecycle finds each end of a run flow and keeps the "once per
+    signature" rule. The signature is the flow state and end time or, for an
+    accept, the commit task with its state and end time. The feature service
+    writes the end under the run's lock (`SettleRunFlow`), because the sweep
+    changes the same record. A write is safe to repeat: the bd updates set the
+    same values; a comment is skipped when the bead has that exact text; the
+    record is saved after each bead; and it keeps the signature of the written
+    end (`flow_results`). Tests cover a restart before the write, after it, a
+    lost mark on the flow, and a bd that writes a comment and then fails. (So
+    two ends with the very same comment text give one comment.)
+59. `singl.state` now has `queued`, `in_flow`, `done_on_branch`, `failed` and
+    `abandoned` (this answers note 9). The `in_flow` write is best effort; the
+    record counts. `singl.commits` and the record have full hashes
+    (`api@<40>,web@<40>`); comments have 12 characters. A commit is the newest
+    one per repo of the **run** that is the flow's own work, up to the end of
+    its commit step, whatever `--workdir` was. **No commit of another flow
+    counts.** While no other flow works, the count starts at the flow's start,
+    so a retried commit step and a continued flow keep what they committed
+    before. When another flow has worked since, `flow continue` and `flow
+    retry-step` first store a new point (the time and each worktree's HEAD,
+    `work_bases`), and only later commits count. The run keeps `last_flow`, the
+    flow that started or went on last, to know this. The price: work that the
+    flow committed before the other flow does not count any more, so a
+    continued flow that adds no commit ends `failed`. That is the safe side of
+    "no new commit".
+60. **No new commit** (the lifecycle's "held" rule): the `met` beads are
+    `failed`, with a comment, and `feature wait` says `flow_failed`. A
+    `not_attempted` bead is `ready` again, also when the commit step fails. A
+    retried commit step is written again; after beads are marked, a later
+    retry changes nothing, however it ends. An end of a flow that is not
+    `last_flow` any more (its queue was removed, say) marks nothing and writes
+    no bead; the record keeps the outcome and the reason it had. An end that
+    changes no bead also keeps its time.
+61. A bead that the run no longer holds when the end is written (someone
+    closed or took it) gets no bd write. The record still gets the state; a
+    closed bead shows as `closed`.
+
+**`flow continue`**
+
+62. "Unchanged" in §4 is not enough. `flow continue` and `flow retry-step` on
+    a run flow are refused (`CONFLICT`) when the run takes no flow, another
+    flow is at work, or one of the flow's beads is not its own any more (a
+    later flow has it, it is done on the branch or ready again, or the run
+    does not hold it). So `retry-step` cannot reopen a marked flow. The
+    readiness rule is not checked again. Both verbs are also refused for a
+    plain flow whose directory is now in a run's worktree, which closes a part
+    of note 45. `queue retry` is guarded too, under the run's lock: of the
+    tasks of a run flow it takes only the current commit step of an accepted
+    flow that is `last_flow`, while the run takes a flow and no other one is
+    live or unwritten. A retried work or review step would put an agent into
+    the tree that no flow knows of; `retry-step` and `continue` are the way for
+    those. A retry of any other task whose work dir is in a live run's workflow
+    is refused. Still not guarded: `agents spawn`, `workflows remove`, and the
+    `--bead` race.
+
+**`feature wait` and `abandon`**
+
+63. `wait` polls a new route, `/api/feature/progress`. It runs no bd while
+    there is something to wait for. With an outcome, it syncs the run once, so
+    `run.state` and `next` are current. The flow that counts is the live one,
+    else the one whose end is not written, else `last_flow` (also when its
+    record is removed). The times at which ends were written do not count: an
+    old end can be written again. A run with no flow is `idle`. For an ended
+    run the outcome is `idle` if that flow was accepted, else `flow_failed`.
+    `--timeout` has no limit by default, as in the other waits (the `3600` of
+    §3.5 is read as an example). JSON: `outcome`, `run`, `flow`, `waiting`,
+    `reason`, `next`, `timed_out`, `waited_secs`.
+64. `abandon` also cancels the commit step of an accepted flow. A bead
+    `in_flow` counts as having work: like `done_on_branch` and `failed` it
+    keeps `singl.run`, `singl.branch` and `singl.commits`, with
+    `singl.state=abandoned`, and gets the comment. The lifecycle writes
+    nothing for an ended run.
+
+**Other**
+
+65. `feature flow --json` is the flow record plus `project`, `resolved_from`
+    and `warnings`. `flows` of `status` has `settled`.
+66. prime.md has §7.1 without the land step; the last step says that there is
+    no `feature land`. It adds what notes 48, 49, 55 and 60 need. The line of
+    §7.2 in SKILL.md leaves out `feature land` until M4.
+67. For M4: an update flow is a run flow with no `bead_ids`. The verdict
+    rules, the marks and the `continue` checks do nothing for an empty list,
+    but its end would read as "no new commit" when there is nothing to commit.
+    `feature flow` refuses an empty `--beads` today, and a `ready_to_land` run
+    takes no flow, while §6b wants an update flow at any time before a land. **A commit that `feature land` makes (the merge of its update
+    step) is not the work of a flow**, but note 59 only knows about flows.
+    Land must count as other work: it must set `last_flow` to a value that is
+    no flow ID, before it commits. Then a later `flow continue` counts only
+    from that point, and no older commit step can be retried. Without this, a
+    continued flow could be marked with the merge of a land. `feature wait`
+    already skips a `last_flow` that names no flow (`lastFlow`,
+    `feature_progress.go`); it then takes the last of `flows`.
+68. **Two M2 review findings.** (a) Note 40 did not agree with the code about
+    `feature list` with no filter; the note is corrected in place. (b) A
+    release erased `singl.*` metadata that a bead had before the claim, such
+    as the note of an abandoned run. `prior` now has it (`prior.metadata`,
+    with `singl.commits`), a release gives it back, and a claim removes an
+    older `singl.commits`. A claim made again by the same run keeps what the
+    first one saved. Records from M2 have no `prior.metadata` and release as
+    before.

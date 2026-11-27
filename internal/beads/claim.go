@@ -12,12 +12,18 @@ import (
 	"slices"
 )
 
-// MetaStateQueued is the singl.state of a claimed bead that no flow has
-// taken yet.
+// The singl.state values a feature run writes. MetaStateQueued is a claimed
+// bead that no flow has taken yet; the others are the run's bead states.
 const (
-	MetaStateQueued    = "queued"
-	MetaStateAbandoned = metaStateAbandoned
+	MetaStateQueued       = "queued"
+	MetaStateInFlow       = GraphInFlow
+	MetaStateDoneOnBranch = GraphDoneOnBranch
+	MetaStateFailed       = GraphFailed
+	MetaStateAbandoned    = metaStateAbandoned
 )
+
+// LabelOnBranch marks a bead that is done on a run's branch (plan section 2.6).
+const LabelOnBranch = "singl:on-branch"
 
 // recordTypes are bd's own kinds of record. They are not work, and `bd ready`
 // (1.3.4) does not offer them.
@@ -38,6 +44,10 @@ func recordKind(issue *Issue) string {
 	}
 	return ""
 }
+
+// IsRecord reports whether an issue is one of bd's own records, which is not
+// work.
+func IsRecord(issue *Issue) bool { return recordKind(issue) != "" }
 
 // RunHolding is the feature run that holds an issue, or "".
 func RunHolding(issue *Issue) string { return holdingRun(issue) }
@@ -79,9 +89,9 @@ type GuardedUpdate struct {
 	IfStatus, IfAssignee string
 	Status, Assignee     string
 	// Set and Unset are metadata keys.
-	Set          map[string]string
-	Unset        []string
-	RemoveLabels []string
+	Set                     map[string]string
+	Unset                   []string
+	AddLabels, RemoveLabels []string
 }
 
 // UpdateGuarded applies u as actor.
@@ -101,6 +111,9 @@ func (r Runner) UpdateGuarded(ctx context.Context, ws Workspace, id string, u Gu
 	}
 	for _, k := range u.Unset {
 		args = append(args, "--unset-metadata="+k)
+	}
+	for _, label := range u.AddLabels {
+		args = append(args, "--add-label="+label)
 	}
 	for _, label := range u.RemoveLabels {
 		args = append(args, "--remove-label="+label)

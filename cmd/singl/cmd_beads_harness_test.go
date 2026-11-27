@@ -32,6 +32,10 @@ type beadsHarness struct {
 	// (other).
 	root, api, web, other string
 	queue                 *queue.Manager
+	// agents run the queue's tasks, once a test starts the scheduler.
+	agents    *scriptedAgents
+	flows     *flow.Manager
+	flowStore *flow.Store
 	// services builds the daemon's services again, over the same state.
 	services func(...local.Option) *service.Services
 	server   *server.Server
@@ -77,8 +81,10 @@ func newBeadsHarness(t *testing.T) *beadsHarness {
 		t.Fatal(err)
 	}
 
-	// A queue without a runner records tasks and never dispatches them.
-	h.queue = queue.NewManager(nil, nil)
+	// A queue whose scheduler is not started records tasks and never
+	// dispatches them.
+	h.agents = newScriptedAgents()
+	h.queue = queue.NewManager(h.agents, nil)
 	srv := server.New("unix", "")
 	srv.SetUnixListener(true)
 	store, err := flow.NewStore(filepath.Join(tmp, "flows"))
@@ -86,10 +92,11 @@ func newBeadsHarness(t *testing.T) *beadsHarness {
 		t.Fatal(err)
 	}
 	// No reconciler runs: a started flow stays pending.
-	flows := flow.NewManager(h.queue, store)
+	h.flowStore = store
+	h.flows = flow.NewManager(h.queue, store)
 	h.server = srv
 	h.services = func(opts ...local.Option) *service.Services {
-		return local.New(srv.Engine(), loader, config.JiraConfig{}, h.queue, flows, opts...)
+		return local.New(srv.Engine(), loader, config.JiraConfig{}, h.queue, h.flows, opts...)
 	}
 	srv.SetServices(h.services())
 

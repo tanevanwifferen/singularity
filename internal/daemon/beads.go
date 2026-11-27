@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 
+	"gitlab.com/tanevanwifferen1/singularity/internal/beads"
 	"gitlab.com/tanevanwifferen1/singularity/internal/beadsync"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
@@ -30,6 +31,9 @@ func wireBeads(services *service.Services, runner *queue.EngineRunner, tasks *qu
 	}
 	runner.SetTaskDecorator(beadsDecorator(host, tasks, flows))
 	lifecycle := beadsync.New(flows, tasks, host)
+	if settler, ok := services.Feature.(beadsync.RunSettler); ok {
+		lifecycle.SetRunSettler(settler)
+	}
 	tasks.AddChangeObserver(func(queue.Task) { lifecycle.Notify() })
 	flows.OnFlowChange(func(f flow.Flow) {
 		flowHook(f)
@@ -56,24 +60,29 @@ func beadsDecorator(host beadsHost, tasks headRecorder, flows flowGetter) queue.
 				log.Printf("beads: recording the starting commits of task %s: %v", t.ID, err)
 			}
 		}
-		return host.AgentContext(ctx, t.WorkDir, taskBeadsDir(flows, t))
+		f, ofFlow := stepFlow(flows, t)
+		dir := t.BeadsDir
+		if dir == "" && ofFlow {
+			dir = f.BeadsDir
+		}
+		paragraph, env := host.AgentContext(ctx, t.WorkDir, dir)
+		if paragraph != "" && ofFlow && f.RunID != "" {
+			paragraph += "\n\n" + beads.RunParagraph(f.RunID)
+		}
+		return paragraph, env
 	}
 }
 
-// taskBeadsDir is the database of the bead a task works on: its own, or for
-// a flow's step, which carries none, the flow's. A task someone else added
+// stepFlow is the flow that a task is a step of. A task someone else added
 // to a flow's queue for another directory is not a step of the flow.
-func taskBeadsDir(flows flowGetter, t queue.Task) string {
-	if t.BeadsDir != "" {
-		return t.BeadsDir
-	}
+func stepFlow(flows flowGetter, t queue.Task) (flow.Flow, bool) {
 	id, ok := strings.CutPrefix(t.QueueID, "flow-")
 	if !ok {
-		return ""
+		return flow.Flow{}, false
 	}
 	f, err := flows.Get(id)
 	if err != nil || f.QueueID != t.QueueID || f.WorkDir != t.WorkDir {
-		return ""
+		return flow.Flow{}, false
 	}
-	return f.BeadsDir
+	return f, true
 }

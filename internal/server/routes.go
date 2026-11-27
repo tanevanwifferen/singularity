@@ -225,6 +225,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 
 	// Feature runs.
 	mux.HandleFunc("/api/feature/start", wrap(s.handleFeatureStart))
+	mux.HandleFunc("/api/feature/flow", wrap(s.handleFeatureFlow))
+	mux.HandleFunc("/api/feature/progress", wrap(s.handleFeatureProgress))
 	mux.HandleFunc("/api/feature/status", wrap(s.handleFeatureStatus))
 	mux.HandleFunc("/api/feature/list", wrap(s.handleFeatureList))
 	mux.HandleFunc("/api/feature/abandon", wrap(s.handleFeatureAbandon))

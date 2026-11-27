@@ -337,6 +337,12 @@ func TestFeatureList(t *testing.T) {
 		t.Errorf("empty list = %v", list)
 	}
 	h.start()
+	// Implementation note 40: with no filter there is no project, and
+	// beads_dir is the one that every listed run has.
+	h.featureJSON(&list, "list")
+	if list["project"] != "" || list["resolved_from"] != "" || list["beads_dir"] != h.beadsDir {
+		t.Errorf("unfiltered list = %v", list)
+	}
 	h.featureJSON(&list, "list", "--project", "x", "--state", "active,ready_to_land")
 	want := map[string]any{"id": "fr1", "project": "proj-x", "target": "px-e1", "state": "active",
 		"branch": exportBranch, "progress": map[string]any{"done": 0.0, "total": 8.0}, "live_flow": ""}

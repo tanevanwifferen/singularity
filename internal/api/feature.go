@@ -10,7 +10,18 @@ type (
 	FeatureAbandonResult = service.FeatureAbandonResult
 	FeatureRunState      = service.FeatureRunState
 	FeatureStartOptions  = service.FeatureStartOptions
+	FeatureFlowResult    = service.FeatureFlowResult
+	FeatureProgress      = service.FeatureProgress
 )
+
+// FeatureFlowRequest is the body for POST /api/feature/flow. Flow is a flow
+// start whose goal is the extra instructions; its work_dir is optional.
+type FeatureFlowRequest struct {
+	BeadsTarget
+	Run   string           `json:"run"`
+	Beads []string         `json:"beads"`
+	Flow  FlowStartRequest `json:"flow"`
+}
 
 // FeatureStartRequest is the body for POST /api/feature/start.
 type FeatureStartRequest struct {
@@ -18,7 +29,8 @@ type FeatureStartRequest struct {
 	Options FeatureStartOptions `json:"options"`
 }
 
-// FeatureRunRequest is the body for POST /api/feature/status. The target is
+// FeatureRunRequest is the body for POST /api/feature/status and
+// /api/feature/progress. The target is
 // optional; when set it must be the run's project.
 type FeatureRunRequest struct {
 	BeadsTarget

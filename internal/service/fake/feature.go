@@ -21,6 +21,15 @@ func (featureStub) List(context.Context, service.BeadsTarget, []service.FeatureR
 	return nil, unavail()
 }
 
+func (featureStub) Flow(context.Context, service.BeadsTarget, string, []string,
+	service.FlowStartRequest) (*service.FeatureFlowResult, error) {
+	return nil, unavail()
+}
+
+func (featureStub) Progress(context.Context, service.BeadsTarget, string) (*service.FeatureProgress, error) {
+	return nil, unavail()
+}
+
 func (featureStub) Abandon(context.Context, service.BeadsTarget, string, bool) (*service.FeatureAbandonResult, error) {
 	return nil, unavail()
 }

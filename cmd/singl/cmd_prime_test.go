@@ -34,7 +34,8 @@ func TestPrimeGuideCoversDispatcher(t *testing.T) {
 		}
 	}
 
-	for _, verb := range []string{"feature start", "feature status", "feature list", "feature abandon"} {
+	for _, verb := range []string{"feature start", "feature flow", "feature wait", "feature status", "feature list",
+		"feature abandon"} {
 		if !strings.Contains(primeGuide, verb) {
 			t.Errorf("primer does not mention %q", verb)
 		}

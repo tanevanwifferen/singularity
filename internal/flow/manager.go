@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,6 +117,10 @@ type StartRequest struct {
 	Project string `json:"project,omitempty"`
 	// BeadsDir is set by the service and never read off the wire.
 	BeadsDir string `json:"-"`
+	// RunID and BeadIDs are set by `feature flow` in the service, and like
+	// BeadsDir never read off the wire. See Flow.RunID.
+	RunID   string   `json:"-"`
+	BeadIDs []string `json:"-"`
 	// BeadHeads, like BeadsDir, is set by the service. See Flow.BeadHeads.
 	BeadHeads map[string]string `json:"-"`
 	// Goal is the implementer's task and is repeated verbatim to every
@@ -259,6 +264,8 @@ func (m *Manager) Start(req StartRequest) (Flow, error) {
 		IssueKey:       strings.TrimSpace(req.IssueKey),
 		BeadID:         strings.TrimSpace(req.BeadID),
 		BeadsDir:       req.BeadsDir,
+		RunID:          req.RunID,
+		BeadIDs:        slices.Clone(req.BeadIDs),
 		BeadHeads:      req.BeadHeads,
 		Goal:           goal,
 		ReviewGoal:     strings.TrimSpace(req.ReviewGoal),

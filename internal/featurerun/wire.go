@@ -74,6 +74,45 @@ type FlowInfo struct {
 	Rounds       int      `json:"rounds"`
 	CommitTaskID string   `json:"commit_task_id,omitempty"`
 	CommitState  string   `json:"commit_state,omitempty"`
+	// Settled says that the flow has ended and what that means for its
+	// beads is written.
+	Settled bool `json:"settled"`
+}
+
+// The outcomes of `feature wait` (section 3.5). Pending is the daemon's
+// answer while there is something to wait for; the CLI turns it into
+// timeout when the time is up.
+const (
+	WaitPending      = "pending"
+	WaitIdle         = "idle"
+	WaitFlowFailed   = "flow_failed"
+	WaitWaitingHuman = "waiting_human"
+)
+
+// Question is a task of a flow that waits for an answer.
+type Question struct {
+	TaskID   string `json:"task_id"`
+	Title    string `json:"title"`
+	Question string `json:"question"`
+}
+
+// ProgressResult is where the current flow of a run is: what `feature wait`
+// polls.
+type ProgressResult struct {
+	Project  string `json:"project"`
+	BeadsDir string `json:"beads_dir"`
+	Run      Info   `json:"run"`
+	Outcome  string `json:"outcome"`
+	// Flow is the run's live flow, or else the last one to end; null when
+	// the run has had none.
+	Flow *FlowInfo `json:"flow"`
+	// Waiting are the questions of a waiting_human outcome.
+	Waiting []Question `json:"waiting"`
+	// Reason says why a flow failed, or what is still awaited.
+	Reason string `json:"reason,omitempty"`
+	// Next is set when the outcome is not pending and the scope could be
+	// computed.
+	Next *Next `json:"next"`
 }
 
 // Next lists the beads an orchestrator looks at to choose its next step.
