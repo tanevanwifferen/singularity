@@ -205,11 +205,17 @@ func (s *localFeatureService) markLanded(ctx context.Context, run *featurerun.Ru
 
 // landCleanup is step 10: the runtime's teardown runs, the workflow is
 // removed, unless the land keeps it, and the run is landed. A failed
-// removal leaves the run landed, with the error.
+// removal leaves the run landed, with the error. A teardown that a stop of
+// the daemon cut off leaves the land at this step, with the workflow: the
+// next daemon goes on with the land, which runs the teardown again.
 func (s *localFeatureService) landCleanup(ctx context.Context, id string, warnings *[]string) error {
 	// The run ends here, so its runtime goes: before the workflow, as the
 	// teardown runs there. Its slot is free once it has ended.
-	if why := s.teardown(ctx, id); why != "" {
+	why, cut := s.teardown(ctx, id)
+	if cut {
+		return errDaemonStopping
+	}
+	if why != "" {
 		*warnings = append(*warnings, why)
 	}
 	run, _ := s.runs.Get(id)

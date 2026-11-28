@@ -49,7 +49,7 @@ func TestFeatureLandMergeStyles(t *testing.T) {
 			dry := h.land(0, "--dry-run")
 			if dry.Outcome != featurerun.LandWouldLand || !dry.DryRun || dry.MergeStyle != tc.style ||
 				dry.Repos["api"].Update != featurerun.UpdateWouldMerge || dry.Repos["web"].Update != featurerun.UpdateNone ||
-				dry.Check == nil || dry.Check.Command != "test -f api/feature.txt" {
+				dry.Check == nil || dry.Check.Command != "test -f api/feature.txt" || !dry.Check.Planned {
 				t.Fatalf("dry run = %+v", dry)
 			}
 			sameIDs(t, "close order", dry.CloseOrder, "px-e1.1", "px-e1.2", "px-e1.3", "px-e1")
@@ -59,7 +59,7 @@ func TestFeatureLandMergeStyles(t *testing.T) {
 
 			res := h.land(0)
 			if res.Outcome != featurerun.LandLanded || res.State != featurerun.StateLanded || res.DryRun ||
-				res.Check == nil || res.Check.Exit != 0 || !res.WorkflowRemoved {
+				res.Check == nil || res.Check.Exit != 0 || res.Check.Planned || !res.WorkflowRemoved {
 				t.Fatalf("land = %+v", res)
 			}
 			api := res.Repos["api"]

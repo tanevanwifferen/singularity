@@ -150,8 +150,9 @@ func TestFeatureRuntimeSlotsAndEnv(t *testing.T) {
 
 // A daemon that stops between the end of a run and its teardown: the slot
 // stays held until the sweep has run the teardown, once. A teardown that a
-// stop cut off is not run again, and frees the slot; a setup that a stop
-// cut off is ended with that reason.
+// stop cut off runs again, and holds the slot until it has ended (M6
+// review, finding c); a setup that a stop cut off is ended with that
+// reason and not run again.
 func TestFeatureRuntimeAfterACrash(t *testing.T) {
 	h := newLandHarness(t, runtimeTargets()...)
 	log := filepath.Join(t.TempDir(), "log")
@@ -184,10 +185,12 @@ func TestFeatureRuntimeAfterACrash(t *testing.T) {
 		end(run)
 		run.Runtime.TeardownRun = &featurerun.CommandRun{Command: run.Runtime.Teardown, StartedAt: time.Now()}
 	})
+	h.refused([]string{"no free runtime slot", "fr2 (slot 0)"}, "start", "--project", "x", "--target", "px-c")
+	h.sweep()
 	h.sweep()
 	rt := h.run("fr2").Runtime
-	if rt.TeardownRun.EndedAt == nil || !strings.Contains(rt.TeardownRun.Error, "not run again") ||
-		countLines(logLines(t, log), "teardown fr2") != 0 {
+	if rt.TeardownRun.EndedAt == nil || rt.TeardownRun.Failed() ||
+		countLines(logLines(t, log), "teardown fr2 0") != 1 {
 		t.Fatalf("a cut-off teardown: %+v %v", rt.TeardownRun, logLines(t, log))
 	}
 

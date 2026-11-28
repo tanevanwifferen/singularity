@@ -93,7 +93,7 @@ func RunGoal(s RunGoalSpec) string {
 		for i, later := range s.Later {
 			names[i] = fmt.Sprintf("%s (%s)", later.ID, later.Title)
 		}
-		fmt.Fprintf(&b, "\n## Not in this flow\n\nThe other beads of the feature are done in later flows: %s.\n"+
+		fmt.Fprintf(&b, "\n## Not in this flow\n\nThe other beads of the feature are done elsewhere (in later flows, or by the run that holds them): %s.\n"+
 			"If your work needs them, stop and ask (ask_questions); do not implement them.\n", strings.Join(names, ", "))
 	}
 	if len(s.Dirty) > 0 {

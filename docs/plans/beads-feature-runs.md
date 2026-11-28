@@ -1794,7 +1794,8 @@ on from M4. Note 85's list of keys that are "not acted on" is now only
     While the setup runs, the run exists and is `active`; a `feature flow`
     in that moment is not refused (refused since M6, note 129). Each command runs once: its start is
     saved before it runs. One that a stop cut off is ended by the next sweep
-    with that error, and is not run again. The teardown runs in the land's
+    with that error, and is not run again (a teardown runs again since the
+    M6 review, note 133). The teardown runs in the land's
     cleanup step (before the workflow is removed, also with
     `--keep-workflow`), at an abandon (after the run is abandoned, before
     `--remove-workflow`), after a failed setup, and from the sweep for an
@@ -2029,9 +2030,12 @@ Numbers go on from M5.
     places that set the first two before). `feature list --json` has them as
     `counts` (added; `progress` is as it was). A run from before M6 has none
     until its next sweep, and its row shows `done/total` only. A row reads
-    `fr2 active x-e1 3/8 done · 1 in flow · 2 waiting · 1 need a decision
-    feat/… ▶ f44`; the id, state, target and progress come first, so that a
-    narrow terminal cuts the branch, not them.
+    `fr2 active x-e1 ▶ f44 3/8 done · 1 in flow · 2 waiting · 1 need a
+    decision · 1 held  feat/…`; the id, state, target and live flow come
+    first, so that a narrow terminal (80 columns) cuts the progress text and
+    the branch, not them. The live flow has a column of its own when a row
+    on screen has one, so the progress lines up (changed after the M6
+    review, note 131).
 123. **The detail is `feature status`**, so it syncs the run with bd first
     (claims and releases, as the CLI and the 30 s sweep do). It is fetched
     on `enter` and `r` only, not on a timer. Its order: the run line,
@@ -2092,9 +2096,9 @@ Numbers go on from M5.
     stop, before the queue and the engine stop) calls `StopCommands`, which
     kills every recorded process group and starts no command after. A
     command that was killed (or not started) at a stop writes no result, so
-    the next daemon sees what it sees after any stop: a setup or teardown
-    that started and did not end is ended as "the daemon stopped while it
-    ran" and not run again (notes 102, 118); a land stays `landing` and is
+    the next daemon sees what it sees after any stop: a setup that started
+    and did not end is ended as "the daemon stopped while it ran" and not
+    run again (notes 102, 118), a teardown runs again (note 133); a land stays `landing` and is
     recovered as `interrupted` with nothing merged (note 82), not as
     `check_failed`. A start whose setup the stop killed runs no teardown and
     no undo; it answers that the run is kept and needs `feature abandon`.
@@ -2112,23 +2116,140 @@ Numbers go on from M5.
 130. Test time: `go test -race -count=1 ./cmd/singl/` takes 304 s on this
     host with M6's tests and the real-bd tests (default timeout 600 s).
 
+### After M6: the M6 review findings and a walk-through
+
+Code: `beads_runs_render.go` (rows, hook lines), `feature_runtime.go` (a
+cut-off teardown), `feature_land_hooks.go` (the reason of a hook that
+committed), `feature_land.go` (the dry run's check), `cmd_feature_view.go`
+and `cmd_help_feature.go`, `run_goal.go`, prime.md step 2d. Numbers go on
+from M6.
+
+**The seven minor findings of the M6 review**
+
+131. (a) **The live flow shows at 80 columns.** A run row is id, state,
+    target, `▶ <flow>`, progress, branch (note 122 changed). Before, the
+    flow came after the branch and an 80-column terminal always cut it.
+132. (b) **A hook's line says why it failed**, in the TUI as in the CLI:
+    `it moved HEAD in N worktree(s)`, `it changed N path(s)` (each with the
+    exit), `it timed out`; else `FAILED (exit N)`. The CLI's markdown now
+    also says `it timed out` (it said `exit -1`).
+133. (c) **A teardown that a stop cut off runs again.** `StopCommands`
+    kills a teardown that runs, as any project command (note 128). Its
+    record stays "started, not ended", so the slot stays held
+    (`TeardownPending`). Before, the next daemon ended such a teardown as
+    "stopped while it ran" without running it, and so freed the slot while
+    the stack of the cut teardown could still be up. Now the next run of
+    the teardown (the sweep for an ended run, note 119; `abandon` for a run
+    whose start's undo was cut) runs it again from the start, with a log
+    line, and the slot is free once that run has ended, whatever its exit.
+    The workflow stays until then, as the teardown runs in it (note 140).
+    A setup is still not run again (note 118). **So a teardown must be safe
+    to run twice** (`docker compose down`, `make clean` are). The limit of
+    note 128 stays: after a SIGKILL the old teardown may still run while the
+    new one starts.
+134. (d) **A hook's commits come off before any update flow.** prime.md
+    step 2d.8 and the `hook_failed` reason now say: report the commits to
+    the owner, and start no update flow (no flow at all) before the owner
+    has taken them off; `feature land --dry-run` names them and the `git
+    reset --keep` to use. An update flow would commit on top of them, and
+    the reset would then take its work off too.
+135. (e) **The daemon's stop calls `StopCommands`** (tested in
+    `internal/daemon/featureruns_test.go`): the stop of `startRunSweeper`
+    calls it, with a sweeper and without one, and the local feature service
+    has both methods, so the type assertions find them. That
+    `stopRunSweeper` is in the daemon's shutdown sequence (`cmd.go`) is not
+    under test: the daemon's `run` has no harness.
+136. (f) **The jump in the app** (`internal/app/beads_test.go`):
+    `OpenFlowMsg` shows the Flows view with that flow selected and loads its
+    tree, not the first flow's.
+137. (g) **`held` is counted** in the progress text (`2 held`), next to
+    `held by another run`.
+
+**The walk-through** (as the first user, in temp dirs: a test daemon with
+its own `SINGULARITY_HOME`, `HOME` and projects.json; real bd 1.3.4; two
+repos `api` and `web`; a stand-in `claude` on the test daemon's `PATH` that
+wrote files named in the bead text, wrote the verdict, rejected once on
+request, and committed in the commit step). Done: the worked example of
+section 7.3 (another run on `it-a4` first; `beads graph` with the overlap
+and the open decision; `feature start` with the runtime slot and setup;
+the migration alone; a flow rejected at its round cap and `flow continue`;
+the owner closes the decision and its answer is in the next goal; a
+review finding as a new blocker of the target, which the next `status`
+claims; `waiting` for the other run, which lands; the last bead;
+`land --dry-run` with a CHANGELOG conflict; an update flow; `land` with
+`hook_failed` from `ordered_prefix`; a second update flow that renumbers
+the migration; `land`: hook, check, merge, close in order, teardown,
+cleanup), one abandon (beads released, the bead with work keeps
+`singl.run` and gets `abandoned`, teardown, slot free, `workflows remove`),
+one `--auto-land` run whose check fails, an update flow with the check's
+output in its goal, and the sweep's second auto land, the refusals of
+step 2d (epic target, `--update` with `--beads`, a need not done, land of
+an active run, a workdir outside, `flow start` in the workflow, a second
+live flow, abandon with a live flow), and a restart of the test daemon
+with the runs kept. Not walked: a real agent, the TUI (tests only),
+`land.push` (the real-bd test pushes to a bare repo), a SIGKILL.
+
+138. **What broke, and was fixed:**
+    - The goal of a run flow said that beads held by **another run** "are
+      done in later flows". Now: "are done elsewhere (in later flows, or by
+      the run that holds them)".
+    - A dry run's `check` in `--json` read `exit: 0`, like a check that
+      passed. It now has `planned: true`, as the hooks have.
+    - `feature status` did not say that the last land was an auto land; it
+      now says `started by the daemon: land.auto`, as the TUI does.
+    - Text that did not match the commands: the help said a failed auto
+      land is "not retried" (it is, once the run is `ready_to_land` again);
+      prime.md gave the close reason as `landed in main at <sha>` (it is per
+      repo: `landed in api main at <sha>, web main at <sha> (…)`); prime.md
+      said that an update flow's goal quotes the conflicts, which is true
+      only after a real land (a dry run records nothing); the help's flow
+      refusals lacked "the setup runs now" (note 129), its hooks lacked a
+      hook that moves HEAD (note 127); a cut-off teardown runs again (133).
+139. Test time: `go test -race -count=1 ./cmd/singl/` takes 322 s on
+    this host (default timeout 600 s).
+140. **A cut-off teardown keeps its workflow** (round 2 of the M6 review).
+    Note 133 held only for an abandon that keeps the workflow: a land, an
+    `abandon --remove-workflow` and a failed start's undo removed the
+    workflow right after a teardown that a stop had cut off, so the next
+    daemon's run of it found no workflow dir, ran nothing (exit -1, "the
+    workflow dir ... is not there") and freed the slot, with the stack of
+    the cut teardown perhaps still up. Now `teardown` says when a stop cut
+    it, and then: the land's cleanup step answers "the daemon stops", so
+    the run stays `landing` at `cleanup` and the next daemon finishes the
+    land (note 82: the teardown again, then `workflows remove`, then
+    landed); the abandon does not remove the workflow, even with
+    `--remove-workflow`, and its warning says that the teardown runs again,
+    the slot stays held, and the workflow is to be removed once `feature
+    status` shows the teardown ended; the start does not undo, keeps the
+    run (its failed setup refuses flows and lands, note 118) and says to
+    end it with `feature abandon --remove-workflow`, which runs the
+    teardown again before the workflow goes. Tests:
+    `TestFeatureRuntimeStopKillsTeardown` (both abandon modes),
+    `TestFeatureRuntimeStopKillsLandTeardown`,
+    `TestFeatureRuntimeStopKillsUndoTeardown`. prime.md and the help say
+    so.
+
 ### State of the plan
 
-**Built** (M1–M6): `beads graph`; the run record, its store and the live
-scope (sections 2.1–2.7); `feature start`, `flow` (bead and update flows),
-`status`, `wait`, `land`, `abandon` and `list` (sections 3.1–3.9); the
-changes of section 4 (`--base local`, `flow start`/`queue add` refused in a
-run's worktree, mark on branch, the agent env and paragraph); the
-`feature_runs` config of section 5 with runtime slots, env, setup, teardown
-and `exclusive`; lessons (a)–(e) of section 6 (land on the merged tree,
-update flows with merge rules, pre-land hooks with `ordered_prefix`,
-decision beads, runtime resources); the orchestrator text of section 7 in
-prime.md and SKILL.md; the TUI of section 8.
+**Built** (M1–M6, and the fixes after M6, notes 131–140): `beads graph`;
+the run record, its store and the live scope (sections 2.1–2.7); `feature
+start`, `flow` (bead and update flows), `status`, `wait`, `land`,
+`abandon` and `list` (sections 3.1–3.9); the changes of section 4
+(`--base local`, `flow start`/`queue add` refused in a run's worktree,
+mark on branch, the agent env and paragraph); the `feature_runs` config of
+section 5 with runtime slots, env, setup, teardown and `exclusive`;
+lessons (a)–(e) of section 6 (land on the merged tree, update flows with
+merge rules, pre-land hooks with `ordered_prefix`, decision beads, runtime
+resources); the orchestrator text of section 7 in prime.md and SKILL.md;
+the TUI of section 8. The worked example of section 7.3 runs from end to
+end against real bd 1.3.4 and a test daemon (note 138's walk-through), with
+a stand-in for the agents.
 
 **Not built:** `land.after_land` (section 3.6 step 9) and `flow_defaults`
 (note 108; a land warns when they are set); `feature land --dry-run
 --check` (note 76); `exclusive` across projects (note 103); a
-daemon-started orchestrator (section 11).
+daemon-started orchestrator (section 11); land or abandon from the TUI
+(note 120); a live refresh of the TUI's Runs section (note 126).
 
 **Deviations that stand** (each note says why): waits-for read both ways
 (notes 18, 47); a blocker on the epic target holds every child (48); more
@@ -2139,31 +2260,59 @@ of going back to the update (69); merge commits built without a worktree
 (70); conflicts found before anything changes (72); the "fix flow for the
 beads the failure points to" of section 7.1 step 8 is not possible (84);
 hooks per repo with `dirs` relative to the repo (95); slots from 0, chosen
-before the workflow is made, and freed by a failed teardown (99);
-`exclusive` names any step (103); auto lands in a goroutine per project
-(114); `land.push` read at land time (105); start and abandon wait as long
-as the setup or teardown runs (116); the TUI only shows, with the counts in
-the run record and the extra key `A` (120–126).
+before the workflow is made, and freed by a teardown that ended, failed or
+not (99, 133); `exclusive` names any step (103); auto lands in a goroutine
+per project (114); `land.push` read at land time (105); start and abandon
+wait as long as the setup or teardown runs (116); a setup that a stop cut
+off is not run again, a teardown is, with its workflow kept and its
+slot held until then (118, 133, 140); a hook that changes files
+or moves HEAD fails, and its commits are not taken off by the daemon (111,
+127); the TUI only shows, with the counts in the run record and the extra
+key `A` (120–126); the goal names beads that another run holds as "done
+elsewhere" (138).
 
 **Open points for the owner:**
 
-1. **How to read `waits-for`** (notes 18 and 47): the plan's "Y is needed"
-   or bd's gate on Y's children. Today `feature flow` takes a bead only
-   when both readings allow it; one function (`flowReadiness`) changes with
-   the choice, and bd's reading also needs the graph's states and layers.
+1. **How to read `waits-for`** (M1 note 18, M3 note 47). In bd, X
+   `waits-for` Y gates X on Y's *children* (all closed, or with
+   `any-children` one closed; no children: open), whatever Y's own status.
+   The plan (sections 2.2, 2.4) reads it as "X needs Y". Today the graph's
+   states, layers and cycles use the plan's reading, and `feature flow`
+   takes a bead only when both readings allow it; the refusal says when
+   they disagree. So a bead can wait longer than bd would make it wait,
+   never shorter. To choose bd's reading, `flowReadiness` changes, and the
+   graph's states and layers too. Decide before a project uses
+   `waits-for` in a run's graph; a graph with only `blocks` and
+   `parent-child` is not affected.
 2. A blocker on the epic target holds every child in bd (48): keep bd's
    rule, or only the plan's for this case.
 3. Leftovers of a failed flow (49): refuse a flow that does not take them
    while the tree is dirty?
 4. `land.after_land` and `flow_defaults` (108), and `--dry-run --check`
    (76): wanted in a next version?
-5. Commands of a daemon that was SIGKILLed run on (128): record the process
-   group and wait for it at the restart (with the pid-reuse risk), or keep
-   the limit.
-6. A hook's commits are taken off by hand (127): should the daemon reset
-   the branch to the commit before the hook itself?
+5. Commands of a daemon that was SIGKILLed run on (128, 133): record the
+   process group and wait for it at the restart (with the pid-reuse risk),
+   or keep the limit.
+6. A hook's commits are taken off by hand (127, 134): should the daemon
+   reset the branch to the commit before the hook itself?
 7. Still not guarded (notes 45, 62): `agents spawn` into a run's worktree,
    `workflows remove` of a run's branch, and a `--bead` start that races a
    `feature start` on the same bead.
 8. The TUI only shows (120): whether `feature land` or `abandon` (behind a
    confirm that shows the exact effect) should be reachable from it later.
+
+**Before a real project uses feature runs** (what the owner sets or
+checks; none of it is a code change):
+
+- The installed daemon must be this build (`make install`, then a restart
+  of the daemon); the owner does that, not a flow.
+- A land merges into the **local** default branch, and where that branch
+  is checked out (for looz: the main checkout, which is the live site) its
+  files move by a fast-forward (note 71). Decide whether that is wanted
+  there, or keep another branch checked out in the main checkout.
+- `runtime.teardown` must be safe to run twice (133, 140); a setup that a
+  stop cut off is not run again and needs an abandon (118).
+- `check_timeout_secs` also bounds setup, teardown and hooks (default
+  1800 s); a docker check may need more.
+- Keep `land.push` and `land.auto` off until a few lands by hand went well.
+- Only bd 1.3.4 is tested (Appendix A).

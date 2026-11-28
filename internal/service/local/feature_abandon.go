@@ -157,12 +157,20 @@ func (s *localFeatureService) Abandon(ctx context.Context, target service.BeadsT
 	// Outside the run's lock, as a teardown may take minutes; before the
 	// workflow goes, as it runs there.
 	ctx = context.WithoutCancel(ctx)
-	if why := s.teardown(ctx, id); why != "" {
+	why, cut := s.teardown(ctx, id)
+	switch {
+	case cut:
+		// The teardown runs again in the next daemon, in the workflow: it
+		// stays, and the slot stays held until that teardown has ended.
+		out.Warnings = append(out.Warnings, why+"; the next daemon runs the teardown again, and the slot "+
+			"stays held until it has ended. The workflow is kept, as the teardown runs there: remove it once "+
+			"`singl feature status --run "+id+"` shows the teardown ended")
+	case why != "":
 		out.Warnings = append(out.Warnings, why+"; the slot is free all the same")
 	}
 	run, _ := s.runs.Get(id)
 	out.Run = run.Info()
-	if removeWorkflow {
+	if removeWorkflow && !cut {
 		if err := s.removeRunWorkflow(ctx, run); err != nil {
 			out.WorkflowError = err.Error()
 		} else {

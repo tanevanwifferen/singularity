@@ -69,7 +69,7 @@ func TestFeaturePartialFlow(t *testing.T) {
 		`Feature run fr1 — branch `+exportBranch+` — target px-e1 "Export reports".`,
 		"This flow implements 2 beads.", "# Bead px-e1.1", "the table exists",
 		"- px-d1 (blocks, closed)\n  Decided: semicolon", "# Bead px-e1.2",
-		"## Not in this flow\n\nThe other beads of the feature are done in later flows: px-e1.4 (Docs), px-e1.3 (Endpoint).",
+		"## Not in this flow\n\nThe other beads of the feature are done elsewhere (in later flows, or by the run that holds them): px-e1.4 (Docs), px-e1.3 (Endpoint).",
 		"## House rules", "Run make test.", "## Extra instructions\n\nMind the indexes.")
 	mustNotContain(t, "goal", f.Goal, "Already on this branch", "Uncommitted", "px-e1 (Export")
 	for _, id := range f.BeadIDs {

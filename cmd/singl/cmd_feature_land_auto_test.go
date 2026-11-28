@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,10 @@ func TestFeatureLandAuto(t *testing.T) {
 		if run.State != featurerun.StateLandFailed || run.Land.Outcome != featurerun.LandCheckFailed ||
 			run.Land.Attempt != 1 || !run.Land.Auto || tip(t, h.api, "main") != mainBefore {
 			t.Fatalf("after two sweeps: %s %+v", run.State, run.Land)
+		}
+		if _, md, _ := h.feature("status", "--run", "fr1"); !strings.Contains(md,
+			"Last land: check_failed (step check, attempt 1, started by the daemon: land.auto)") {
+			t.Errorf("status does not say the land was automatic:\n%s", md)
 		}
 	})
 	t.Run("not without a check", func(t *testing.T) {

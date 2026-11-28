@@ -226,7 +226,7 @@ func TestRunGoal(t *testing.T) {
 		"- px-d1 (blocks, closed)\n  Decided: semicolon,\n  UTF-8 with BOM",
 		"# Bead px-e1.6",
 		"## Already on this branch (do not redo)\n\n- px-e1.1 Migration — api@1a2b3c4d5e6f, web@0c9a5b2",
-		"## Not in this flow\n\nThe other beads of the feature are done in later flows: px-e1.3 (CSV writer).\n" +
+		"## Not in this flow\n\nThe other beads of the feature are done elsewhere (in later flows, or by the run that holds them): px-e1.3 (CSV writer).\n" +
 			"If your work needs them, stop and ask (ask_questions); do not implement them.",
 		"## Uncommitted changes from earlier work",
 		"- flow f1 (beads px-e1.2) ended rejected after 3 round(s)\n",

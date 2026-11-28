@@ -11,6 +11,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -132,9 +133,12 @@ func setupRefusal(run *featurerun.Run) string {
 
 // runRuntimeCommand runs the setup or the teardown of run id, once. The
 // start of the command is stored before it runs; one that started and did
-// not end, and that this daemon does not run now, was cut off by a stop and
-// is ended as such, not run again. It answers the record, or nil when there
-// is nothing to run, or when this daemon runs it now.
+// not end, and that this daemon does not run now, was cut off by a stop. A
+// cut-off setup is ended as such and not run again (the run then needs an
+// abandon); a cut-off teardown runs again from the start, so that the slot
+// is not free, and taken by the next run, while the stack of the cut one
+// may still be up. It answers the record, or nil when there is nothing to
+// run, or when this daemon runs it now.
 func (s *localFeatureService) runRuntimeCommand(ctx context.Context, id, which string) (*featurerun.CommandRun, error) {
 	key := commandKey(id, which)
 	if _, busy := s.commands.LoadOrStore(key, true); busy {
@@ -163,11 +167,14 @@ func (s *localFeatureService) runCommandHeld(ctx context.Context, id, which stri
 			return nil
 		case *record != nil && (*record).EndedAt != nil:
 			return nil
-		case *record != nil:
+		case *record != nil && which == cmdSetup:
 			ended := s.now()
 			(*record).EndedAt, (*record).Exit = &ended, -1
 			(*record).Error = "the daemon stopped while it ran; it is not run again"
 			return s.runs.Put(locked)
+		case *record != nil:
+			log.Printf("feature runs: %s: the %s `%s` started at %s and a stop of the daemon cut it off; "+
+				"it runs again", id, which, command, (*record).StartedAt.Format(time.RFC3339))
 		}
 		*record = &featurerun.CommandRun{Command: command, StartedAt: s.now()}
 		claimed, run = *record, locked
@@ -187,8 +194,8 @@ func (s *localFeatureService) runCommandHeld(ctx context.Context, id, which stri
 		res := s.shells.run(ctx, run.WorkflowDir, claimed.Command, run.Env(), timeout)
 		release()
 		if res.Stopped {
-			// The record stays "started": the next daemon ends it as a
-			// command that a stop cut off, and does not run it again.
+			// The record stays "started": the next daemon ends a setup as
+			// a command that a stop cut off, and runs a teardown again.
 			return nil, errDaemonStopping
 		}
 		claimed.Exit, claimed.TimedOut, claimed.DurationSecs, claimed.Output = res.Exit, res.TimedOut,
@@ -221,13 +228,16 @@ func commandFailure(which string, c *featurerun.CommandRun) string {
 }
 
 // teardown runs the teardown of run id, once, and says how it failed, or
-// "". Its slot is free once it has ended, whatever its exit.
-func (s *localFeatureService) teardown(ctx context.Context, id string) string {
+// "". Its slot is free once it has ended, whatever its exit. cut says that
+// a stop of the daemon killed it (or did not let it start): its record
+// stays "started", the next daemon runs it again, and until then the
+// workflow, where it runs, must stay.
+func (s *localFeatureService) teardown(ctx context.Context, id string) (why string, cut bool) {
 	c, err := s.runRuntimeCommand(ctx, id, cmdTeardown)
 	if err != nil {
-		return "the teardown: " + err.Error()
+		return "the teardown: " + err.Error(), errors.Is(err, errDaemonStopping)
 	}
-	return commandFailure(cmdTeardown, c)
+	return commandFailure(cmdTeardown, c), false
 }
 
 // recoverRuntimes ends a setup or teardown that a stopped daemon was
@@ -260,7 +270,7 @@ func (s *localFeatureService) recoverRuntimes(ctx context.Context) {
 		s.background.Add(1)
 		go func(id string) {
 			defer s.background.Done()
-			if why := s.teardown(ctx, id); why != "" {
+			if why, _ := s.teardown(ctx, id); why != "" {
 				log.Printf("feature runs: %s: %s", id, why)
 			}
 		}(listed.ID)

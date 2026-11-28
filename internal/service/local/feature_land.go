@@ -404,6 +404,9 @@ func (s *localFeatureService) dryRun(ctx context.Context, id string, cfg project
 		}
 		out.Outcome = featurerun.LandWouldLand
 		out.Check, out.Warnings = plannedCheck(cfg, opts, out.Warnings)
+		if out.Check != nil && !out.Check.Skipped {
+			out.Check.Planned = true
+		}
 		out.CloseOrder = closeOrder(run, view, indexOf(issues))
 		return nil
 	})

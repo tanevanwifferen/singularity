@@ -558,11 +558,17 @@ one branch, and lands once.
    outcome). On `conflict` or `hook_failed` (a pre-land hook found a
    problem, such as a migration number that is not above the highest on
    the default branch): run `feature flow --run R --update` (its goal quotes
-   the conflicts or the hooks' output), `feature wait`, then land again. A
+   the last real land's conflicts or hooks' output; a dry run records
+   nothing, so after a dry run the agent finds the conflicts by its merge),
+   `feature wait`, then land again. A
    hook only detects; never fix its finding by hand (a hook that changed
-   files lists them in `changed`: the update flow decides what to keep; a
-   hook that committed lists that in `moved`, and the land refuses until
-   the owner has taken those commits off the branch). On `merge_failed`:
+   files lists them in `changed`: the update flow decides what to keep). A
+   hook that committed lists that in `moved`, and the land refuses while
+   the branch has those commits: report them to the owner, and start **no
+   update flow (and no other flow) before the owner has taken them off**
+   (`feature land --run R --dry-run` names them and the `git reset --keep`
+   to use); a flow commits on top of them, and the reset would then take
+   its work off too. Then the update flow and the land as above. On `merge_failed`:
    nothing was merged; read `reason` (for example git refused to overwrite
    an untracked or ignored file in the checkout of the default branch); that
    is the owner's checkout, so report it to the owner, then land again when
@@ -649,8 +655,15 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   kills every setup, teardown, hook and check that runs (none runs on
   without a daemon; after a SIGKILL of the daemon they can). A setup that a
   stop cut off is not run again: the run then refuses `flow` and `land`
-  with that reason; abandon it and start again. A failed
-  start leaves nothing behind. If its undo fails
+  with that reason; abandon it and start again. A teardown that a stop cut
+  off runs again in the next daemon, its slot stays held until it has
+  ended, and the workflow (where it runs) is kept for it: a land stays
+  `landing` at its cleanup, and the next daemon finishes it (the teardown,
+  then `workflows remove`); `abandon --remove-workflow` keeps the workflow
+  and says so (remove it once `feature status` shows the teardown ended);
+  a failed start whose teardown was cut keeps the run, and the error says
+  to end it with `feature abandon --run <id> --remove-workflow`. A failed
+  start leaves nothing behind otherwise. If its undo fails
   too, the error names the run that is kept; `abandon` it.
 - `flow` is one adversarial review flow for several beads. The daemon builds
   the goal: each bead (with the owner's answer on each closed decision it
@@ -728,8 +741,9 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   `push_failed`, everything stays merged and a new land pushes and closes),
   **close** (the beads
   that are done, in dependency order, the target last: closed as
-  `singularity` with the reason `landed in main at <sha> (feature run fr1;
-  bead commits api@...)`, `singl.state=landed`, the label removed) and
+  `singularity` with the reason `landed in api main at <sha>, web main at
+  <sha> (feature run fr1; bead commits api@...)`, `singl.state=landed`, the
+  label removed) and
   **cleanup** (`runtime.teardown`, once, then `workflows remove`; not with
   `--keep-workflow`, which still runs the teardown). A repo with
   no commits on the branch is skipped (`update: no_commits`). The default
@@ -743,7 +757,7 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   moves. The style is the one the project had when the run started.
   `--no-check` needs `feature_runs.land.allow_skip_check`. `--dry-run`
   fetches, computes each merge with `git merge-tree`, and says the outcome
-  (`would_land` or `conflict`), the hooks (`planned: true`), the check, the
+  (`would_land` or `conflict`), the hooks and the check (`planned: true`), the
   style and the close order; it runs no hook or check and changes nothing
   else. Exit `0` only for `landed` and `would_land`. After
   `partial`, `close_failed` or `interrupted` (the daemon stopped in the
@@ -825,7 +839,7 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   its start's setup still runs. It runs and waits for
   `runtime.teardown` once (before `--remove-workflow` removes the
   workflow); a failed teardown is a warning, and the slot is free all the
-  same.
+  same (not for one that a stop cut off: see `start`).
 - While a run lives, `flow start` and `queue add` are refused (`CONFLICT`) with
   a `--workdir` inside its workflow, so is `flow continue` of an older flow
   there, and `--bead` is refused for a bead the run holds.

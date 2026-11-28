@@ -81,7 +81,15 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 		}
 		// The teardown also runs after a failed setup, to remove what it
 		// made in part.
-		if why := s.teardown(ctx, run.ID); why != "" {
+		why, cut := s.teardown(ctx, run.ID)
+		if cut {
+			// No undo: it would remove the workflow and the record, so the
+			// teardown would never run again and the slot would be free.
+			return nil, fmt.Errorf("%w\nthe daemon stopped during the teardown after that, and killed it; the "+
+				"run is kept and takes no work: end it with `singl feature abandon --run %s --remove-workflow` "+
+				"once the daemon runs again (that runs the teardown again)", cause, run.ID)
+		}
+		if why != "" {
 			cause = fmt.Errorf("%w\n%s", cause, why)
 		}
 		return nil, s.withRun(service.BeadsTarget{}, run.ID, func(run *featurerun.Run) error {

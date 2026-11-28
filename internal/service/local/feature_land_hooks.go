@@ -103,8 +103,10 @@ func (s *localFeatureService) landHooks(ctx context.Context, id string, cfg proj
 	if len(moved) > 0 {
 		reason += fmt.Sprintf(". The hook(s) %s moved HEAD in a worktree of the run (a commit, a reset or a "+
 			"checkout), which a hook must not do (each hook's output says where). Nothing was taken off: a land "+
-			"refuses to merge a commit that a hook made while the branch has it, because no review saw it",
-			strings.Join(moved, ", "))
+			"refuses to merge a commit that a hook made while the branch has it, because no review saw it. Take "+
+			"those commits off the branch BEFORE any update flow (`singl feature land --run %s --dry-run` names "+
+			"them and the reset): an update flow commits on top of them, and a reset then takes its work off too",
+			strings.Join(moved, ", "), run.ID)
 	}
 	return s.stopLand(id, featurerun.LandHookFailed, reason)
 }

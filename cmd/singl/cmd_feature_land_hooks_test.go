@@ -105,6 +105,7 @@ func TestFeatureLandHookCommandFails(t *testing.T) {
 	}
 	mustContain(t, "output", hooks[0].Output, "gen/ is stale")
 	mustContain(t, "reason", res.Reason, "lint in api, slow in api")
+	mustContain(t, "markdown", fmtFeatureLand(&res), "hook `lint` FAILED (exit 4)", "hook `slow` FAILED: it timed out")
 }
 
 // A hook only detects: one that changes the worktree (a tracked file, a new
@@ -188,7 +189,7 @@ func TestFeatureLandHookThatCommits(t *testing.T) {
 	}
 	mustContain(t, "output", hooks[0].Output, "moved HEAD", "api: ", hookCommit[:12])
 	mustContain(t, "reason", res.Reason, "fixer in api", "nothing was merged", "moved HEAD",
-		"refuses to merge a commit that a hook made")
+		"refuses to merge a commit that a hook made", "BEFORE any update flow")
 	if res.Check != nil || tip(t, h.api, "main") != mainBefore || len(h.closes()) != 0 {
 		t.Fatalf("a hook that committed let the land go on: check %+v", res.Check)
 	}

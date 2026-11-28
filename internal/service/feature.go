@@ -43,6 +43,8 @@ type (
 	FeatureLandRepo = featurerun.LandRepo
 	// FeatureLandHookResult is one pre-land hook in one repo.
 	FeatureLandHookResult = featurerun.LandHookResult
+	// FeatureLandHeadMove is a worktree whose HEAD a hook moved.
+	FeatureLandHeadMove = featurerun.HeadMove
 	// FeatureLandCheck is the check command of a land.
 	FeatureLandCheck = featurerun.LandCheck
 	// FeatureRuntime is what a run has of the project's runtime block.

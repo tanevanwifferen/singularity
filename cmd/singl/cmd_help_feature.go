@@ -38,7 +38,8 @@ Verbs:
            it. --auto-land: the daemon lands the run by itself
            when it is ready_to_land, as the project's land.auto does.
            A start that fails leaves nothing behind. When the undo itself
-           fails, the error names the run that is kept: abandon it.
+           fails, or a daemon stop cut off the teardown after a failed setup,
+           the error names the run that is kept: abandon it.
   flow     --run <id> --beads a,b [--prompt <extra>] [--workdir <dir in the workflow>]
            [every other flag of "flow start", but no --jira and --bead]
            Starts one adversarial review flow for these beads. The daemon
@@ -50,7 +51,8 @@ Verbs:
            flow of the run is live or its outcome is not written yet; a bead
            that is closed, needs_decision, blocked_by_run, held, in_flow or
            done_on_branch, or that the run does not hold; the epic target; a
-           run that is not active, stopped or land_failed; a cycle.
+           run that is not active, stopped or land_failed; a run whose setup
+           runs now; a cycle.
            The reviewer judges each bead: met, not_met or not_attempted. An
            accept with a not_met or missing bead, or with every bead
            not_attempted, counts as a reject. After the commit step the met
@@ -80,7 +82,8 @@ Verbs:
            builtin ordered_prefix, which refuses a new numbered entry of a
            directory that is not above the highest number there on the
            default branch; they only detect: a hook that changes a
-           worktree fails, even with exit 0); check (the project's
+           worktree or moves HEAD fails, even with exit 0, and a new land
+           refuses while the branch has a commit a hook made); check (the project's
            feature_runs.check, in the workflow dir, with the run's env);
            merge into
            each LOCAL default branch, by land.merge_style: merge (a --no-ff
@@ -94,7 +97,8 @@ Verbs:
            order, the target last; runtime.teardown runs; and the workflow
            is removed (not with --keep-workflow). A repo with no commits on the
            branch is skipped. --dry-run computes the merges with git
-           merge-tree and changes nothing but a fetch. --no-check needs
+           merge-tree, runs no hook or check (both "planned": true), and
+           changes nothing but a fetch. --no-check needs
            feature_runs.land.allow_skip_check. Exit 0 for outcome landed or
            would_land; 1 for refused, conflict, hook_failed, check_failed,
            merge_failed, default_moved, branch_moved, partial, push_failed,
@@ -129,7 +133,11 @@ Verbs:
            deletes the branch, locally and on origin, and uncommitted changes.
            It asks first on a terminal. When a bead cannot be released, the
            command fails and the run stays: run it again. runtime.teardown
-           runs once (the command waits for it); then the slot is free.
+           runs once (the command waits for it); then the slot is free. A
+           teardown that a daemon stop cut off runs again after the restart,
+           and the slot stays held until it has ended; the workflow is kept
+           for it, also with --remove-workflow. A land whose teardown a stop
+           cut off stays landing, and the next daemon finishes it.
            Refused while the run's setup still runs (its start has not
            answered yet).
 
@@ -141,7 +149,8 @@ there): branch_template ({target}, {slug}), check, check_timeout_secs
 (1800; it also bounds hooks, setup and teardown), land.merge_style,
 land.allow_skip_check, land.hooks ([{name, run | builtin: ordered_prefix
 with dirs, repos}]), land.push (off by default), land.auto (merge when
-green; needs a check; a failed auto land is not retried), house_rules,
+green; needs a check; a failed auto land is not retried until the run is
+ready_to_land again, e.g. after an update flow), house_rules,
 house_rules_file (read from the main checkout), merge_rules, and runtime:
 slots, env ({slot}, {port} = port_base + slot*port_step, {run},
 {branch_slug}; BEADS_DIR and SINGL_* are refused), setup, teardown and exclusive (steps among setup, hooks,

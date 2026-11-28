@@ -48,23 +48,35 @@ func (v *BeadsView) renderRunsSection() string {
 		shown := v.shownRuns()
 		s.WriteString(th.DashboardTitle.Render(fmt.Sprintf(" Feature runs (%d)", len(shown))) + "\n")
 		start, end := calcViewport(v.runRows(), 0, v.runs.cursor, len(shown))
+		flowCol := 0
+		for _, r := range shown[start:end] {
+			if r.LiveFlow != "" {
+				flowCol = max(flowCol, len([]rune(beadLine(r.LiveFlow)))+2)
+			}
+		}
 		for i := start; i < end; i++ {
-			s.WriteString(v.renderRunRow(shown[i], v.runs.focus && i == v.runs.cursor) + "\n")
+			s.WriteString(v.renderRunRow(shown[i], v.runs.focus && i == v.runs.cursor, flowCol) + "\n")
 		}
 	}
 	s.WriteString(th.DashboardTitle.Render(" Issues") + "\n")
 	return s.String()
 }
 
-// renderRunRow is one run: id, state, target, progress, branch and live
-// flow, cut to the width; the first four fit a narrow terminal.
-func (v *BeadsView) renderRunRow(r service.FeatureListEntry, selected bool) string {
+// renderRunRow is one run: id, state, target, live flow, progress and
+// branch, cut to the width. The live flow comes before the long progress
+// text, so that an 80-column terminal still shows it; flowCol is the width
+// of its column (0 when no row shown has a live flow).
+func (v *BeadsView) renderRunRow(r service.FeatureListEntry, selected bool, flowCol int) string {
 	th := theme.GetTheme()
-	row := fmt.Sprintf("%-5s %-13s %-10s %s  %s", beadLine(r.ID), r.State, beadLine(r.Target),
-		runProgress(r.Progress.Done, r.Progress.Total, r.Counts), beadLine(r.Branch))
+	flow := ""
 	if r.LiveFlow != "" {
-		row += "  ▶ " + beadLine(r.LiveFlow)
+		flow = "▶ " + beadLine(r.LiveFlow)
 	}
+	row := fmt.Sprintf("%-5s %-13s %-10s ", beadLine(r.ID), r.State, beadLine(r.Target))
+	if flowCol > 0 {
+		row += fmt.Sprintf("%-*s ", flowCol, flow)
+	}
+	row += runProgress(r.Progress.Done, r.Progress.Total, r.Counts) + "  " + beadLine(r.Branch)
 	row = clipRunes(row, max(v.width-3, 20))
 	if selected {
 		return th.SelectedBranchStyle.Render("> " + row)
@@ -81,8 +93,8 @@ func runProgress(done, total int, counts *service.BeadsGraphCounts) string {
 			what string
 		}{
 			{counts.InFlow, "in flow"}, {counts.Ready, "ready"}, {counts.Waiting, "waiting"},
-			{counts.NeedsDecision, "need a decision"}, {counts.BlockedByRun, "held by another run"},
-			{counts.Failed, "failed"},
+			{counts.NeedsDecision, "need a decision"}, {counts.Held, "held"},
+			{counts.BlockedByRun, "held by another run"}, {counts.Failed, "failed"},
 		} {
 			if c.n > 0 {
 				parts = append(parts, fmt.Sprintf("%d %s", c.n, c.what))
@@ -391,6 +403,14 @@ func landRepoLine(name string, r *service.FeatureLandRepo) string {
 		switch {
 		case h.Planned:
 			parts = append(parts, "hook "+h.Name+" would run")
+		case len(h.Moved) > 0:
+			parts = append(parts, fmt.Sprintf("hook %s FAILED: it moved HEAD in %d worktree(s) (exit %d)",
+				h.Name, len(h.Moved), h.Exit))
+		case len(h.Changed) > 0:
+			parts = append(parts, fmt.Sprintf("hook %s FAILED: it changed %d path(s) (exit %d)",
+				h.Name, len(h.Changed), h.Exit))
+		case h.TimedOut:
+			parts = append(parts, fmt.Sprintf("hook %s FAILED: it timed out", h.Name))
 		case h.Failed():
 			parts = append(parts, fmt.Sprintf("hook %s FAILED (exit %d)", h.Name, h.Exit))
 		default:

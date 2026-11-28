@@ -148,6 +148,8 @@ func fmtLandRepo(name string, r *featurerun.LandRepo) string {
 		case len(h.Changed) > 0:
 			parts = append(parts, fmt.Sprintf("hook `%s` FAILED: it changed %d path(s) (exit %d)", h.Name,
 				len(h.Changed), h.Exit))
+		case h.TimedOut:
+			parts = append(parts, fmt.Sprintf("hook `%s` FAILED: it timed out", h.Name))
 		case h.Failed():
 			parts = append(parts, fmt.Sprintf("hook `%s` FAILED (exit %d)", h.Name, h.Exit))
 		default:

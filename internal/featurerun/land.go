@@ -166,7 +166,9 @@ func (r *LandRepo) Lands() bool { return r.Update != UpdateNone }
 type LandCheck struct {
 	Command string `json:"command"`
 	// Skipped is set for --no-check.
-	Skipped      bool    `json:"skipped,omitempty"`
+	Skipped bool `json:"skipped,omitempty"`
+	// Planned is set by a dry run: the check would run, and has not.
+	Planned      bool    `json:"planned,omitempty"`
 	Exit         int     `json:"exit"`
 	TimedOut     bool    `json:"timed_out,omitempty"`
 	DurationSecs float64 `json:"duration_secs"`

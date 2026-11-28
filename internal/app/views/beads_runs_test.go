@@ -361,7 +361,7 @@ func TestBeadsRunsNarrowAndWide(t *testing.T) {
 				t.Errorf("width %d: row lacks %q: %q", width, want, row)
 			}
 		}
-		if width >= 200 && !strings.Contains(row, "▶ f44") {
+		if width >= 200 && !strings.Contains(row, "feat/x-e1-export-reports") {
 			t.Errorf("a wide row is cut: %q", row)
 		}
 		v.runs.focus, v.runs.cursor = true, 0
@@ -373,6 +373,51 @@ func TestBeadsRunsNarrowAndWide(t *testing.T) {
 		}
 		if lines := strings.Join(v.runDetailLines(), "\n"); !strings.Contains(lines, "Reason: the check") {
 			t.Errorf("width %d: the detail lacks the land's reason", width)
+		}
+	}
+}
+
+// On an 80-column terminal a run row shows its live flow: it comes before
+// the long progress text, which the width cuts.
+func TestBeadsRunsRowShowsLiveFlowAt80(t *testing.T) {
+	v := runsView(t, allStatesWorld(), 80, 24)
+	row := stripANSI(lineWith(t, v.View(), "fr1 "))
+	if !strings.Contains(row, "▶ f44") || strings.Index(row, "▶ f44") > strings.Index(row, "3/8 done") {
+		t.Errorf("the live flow is not before the progress: %q", row)
+	}
+	if n := len([]rune(row)); n > 80 {
+		t.Errorf("row has %d columns: %q", n, row)
+	}
+	// A row with no live flow keeps the column, so the progress lines up.
+	other := stripANSI(lineWith(t, v.View(), "fr2 "))
+	col := func(s string) int { return len([]rune(s[:strings.Index(s, "3/8 done")])) }
+	if col(other) != col(row) {
+		t.Errorf("progress columns differ:\n%q\n%q", row, other)
+	}
+}
+
+// The progress counts held beads too.
+func TestRunProgressHeld(t *testing.T) {
+	got := runProgress(1, 5, &service.BeadsGraphCounts{Held: 2, BlockedByRun: 1})
+	if got != "1/5 done · 2 held · 1 held by another run" {
+		t.Errorf("progress: %q", got)
+	}
+}
+
+// A hook that moved HEAD or changed files says so, as the CLI does; it
+// does not read as a plain "FAILED (exit 0)".
+func TestLandRepoLineSaysWhyAHookFailed(t *testing.T) {
+	r := &service.FeatureLandRepo{Update: "none", Hooks: []service.FeatureLandHookResult{
+		{Name: "fixer", Moved: []service.FeatureLandHeadMove{{Repo: "api"}}},
+		{Name: "fmt", Changed: []string{" M a.go", " M b.go"}},
+		{Name: "slow", TimedOut: true, Exit: -1},
+		{Name: "lint", Exit: 3}}}
+	got := landRepoLine("api", r)
+	for _, want := range []string{"hook fixer FAILED: it moved HEAD in 1 worktree(s) (exit 0)",
+		"hook fmt FAILED: it changed 2 path(s) (exit 0)", "hook slow FAILED: it timed out",
+		"hook lint FAILED (exit 3)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("line lacks %q: %q", want, got)
 		}
 	}
 }

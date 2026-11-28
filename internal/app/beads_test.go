@@ -360,9 +360,22 @@ func TestBeadsFollowsRepoSwitchWithoutHandle(t *testing.T) {
 }
 
 // The Runs section's 'a' key sends OpenFlowMsg: the app shows the Flows
-// view, whatever view is on screen.
+// view, whatever view is on screen, with that flow selected and its tree
+// loaded (not the first flow of the list).
 func TestOpenFlowMsgShowsTheFlowsView(t *testing.T) {
 	m := twoProjectModel(t, service.BeadsReady)
+	flows := fake.NewFlowStub()
+	var trees []string
+	flows.ListFn = func(context.Context, []service.FlowState) ([]service.Flow, error) {
+		return []service.Flow{{ID: "f6", Title: "first flow", State: service.FlowRunning},
+			{ID: "f7", Title: "the run's flow", State: service.FlowRunning}}, nil
+	}
+	flows.TreeFn = func(_ context.Context, id string) (*service.FlowTree, error) {
+		trees = append(trees, id)
+		return &service.FlowTree{FlowID: id, Nodes: []service.FlowTreeNode{
+			{ID: id, Kind: service.FlowNodeFlow, Label: "T" + id, State: "running"}}}, nil
+	}
+	m.services.Flow = flows
 	deliver(t, m, messages(m.beadsProbeCmd())...)
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyF10})
 	if m.router.ActiveName() != "Beads" {
@@ -370,6 +383,12 @@ func TestOpenFlowMsgShowsTheFlowsView(t *testing.T) {
 	}
 	deliver(t, m, views.OpenFlowMsg{FlowID: "f7"})
 	if m.router.ActiveName() != "Flows" {
-		t.Errorf("after the jump: %q, want Flows", m.router.ActiveName())
+		t.Fatalf("after the jump: %q, want Flows", m.router.ActiveName())
+	}
+	if !slices.Contains(trees, "f7") || slices.Contains(trees, "f6") {
+		t.Errorf("trees loaded: %v, want f7's only", trees)
+	}
+	if out := m.router.View(); !strings.Contains(out, "Tf7") || strings.Contains(out, "Tf6") || !strings.Contains(out, ">f7") {
+		t.Errorf("the Flows view does not show f7's tree:\n%s", out)
 	}
 }

@@ -134,7 +134,11 @@ func fmtFeatureStatus(res *api.FeatureStatus) string {
 		}
 	}
 	if l := run.Land; l != nil {
-		fmt.Fprintf(&out, "Last land: %s (step %s, attempt %d)", l.Outcome, l.Phase, l.Attempt)
+		fmt.Fprintf(&out, "Last land: %s (step %s, attempt %d", l.Outcome, l.Phase, l.Attempt)
+		if l.Auto {
+			out.WriteString(", started by the daemon: land.auto")
+		}
+		out.WriteString(")")
 		if l.Error != "" {
 			fmt.Fprintf(&out, ": %s", oneLine(l.Error))
 		}
