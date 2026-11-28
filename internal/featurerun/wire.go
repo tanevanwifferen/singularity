@@ -15,6 +15,9 @@ type StartOptions struct {
 	// Rules is the text of --rules-file.
 	Rules     string `json:"rules,omitempty"`
 	NoOverlap bool   `json:"no_overlap,omitempty"`
+	// AutoLand makes the daemon land the run by itself when it is
+	// ready_to_land.
+	AutoLand bool `json:"auto_land,omitempty"`
 }
 
 // Info is the run of an answer.
@@ -28,6 +31,7 @@ type Info struct {
 	Slot         *int            `json:"slot"`
 	Base         map[string]Base `json:"base"`
 	Settings     *Settings       `json:"settings,omitempty"`
+	Runtime      *Runtime        `json:"runtime,omitempty"`
 	ScopeError   string          `json:"scope_error,omitempty"`
 	ReleaseError string          `json:"release_error,omitempty"`
 	// Land is the last land of the run.
@@ -40,7 +44,8 @@ type Info struct {
 // Info is the answer's view of a run.
 func (r *Run) Info() Info {
 	return Info{ID: r.ID, Project: r.Project, Target: r.Target, State: r.State, Branch: r.Branch,
-		WorkflowDir: r.WorkflowDir, Slot: r.Slot, Base: r.Base, Settings: r.Settings, ScopeError: r.ScopeError,
+		WorkflowDir: r.WorkflowDir, Slot: r.Slot, Base: r.Base, Settings: r.Settings, Runtime: r.Runtime,
+		ScopeError:   r.ScopeError,
 		ReleaseError: r.ReleaseError, Land: r.Land}
 }
 

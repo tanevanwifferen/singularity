@@ -49,6 +49,8 @@ func working(run *featurerun.Run, update bool) error {
 			run.ID, run.ID)
 	case landMergedNote(run, update) != "":
 		return conflictf("%s", landMergedNote(run, update))
+	case setupRefusal(run) != "":
+		return conflictf("%s", setupRefusal(run))
 	}
 	return nil
 }

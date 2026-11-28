@@ -16,6 +16,9 @@ const (
 	LandWouldLand LandOutcome = "would_land"
 	LandRefused   LandOutcome = "refused"
 	LandConflict  LandOutcome = "conflict"
+	// LandHookFailed: a pre-land hook found a problem on the updated
+	// branch. No repo was merged.
+	LandHookFailed LandOutcome = "hook_failed"
 	// LandCheckFailed: the check command failed on the updated branch.
 	LandCheckFailed LandOutcome = "check_failed"
 	// LandMergeFailed: a merge into the default branch failed, and no repo
@@ -30,8 +33,12 @@ const (
 	// LandPartial: some repos are merged and some are not. A new land
 	// merges the rest.
 	LandPartial LandOutcome = "partial"
-	// LandCloseFailed: everything is merged, but bd did not close a bead. A
-	// new land closes the rest.
+	// LandPushFailed: everything is merged, but a push to origin failed. A
+	// new land pushes the rest, then closes.
+	LandPushFailed LandOutcome = "push_failed"
+	// LandCloseFailed: everything is merged (and pushed, when the project
+	// pushes), but the close of the beads failed. A new land closes the
+	// rest.
 	LandCloseFailed LandOutcome = "close_failed"
 	// LandInterrupted: the daemon stopped during the land, before anything
 	// was merged.
@@ -47,8 +54,10 @@ func (o LandOutcome) Success() bool { return o == LandLanded || o == LandWouldLa
 // stopped in.
 const (
 	LandPhaseUpdate  = "update"
+	LandPhaseHooks   = "hooks"
 	LandPhaseCheck   = "check"
 	LandPhaseMerge   = "merge"
+	LandPhasePush    = "push"
 	LandPhaseClose   = "close"
 	LandPhaseCleanup = "cleanup"
 	LandPhaseDone    = "done"
@@ -96,11 +105,41 @@ type LandRepo struct {
 	// DefaultAtUpdate is the tip of the default branch that the update
 	// brought in; the merge is refused when the default branch moved since.
 	DefaultAtUpdate string `json:"default_at_update,omitempty"`
+	// FeatureAtUpdate is the tip of the run's branch before the update.
+	FeatureAtUpdate string `json:"feature_at_update,omitempty"`
 	// Checked is the tip of the run's branch when the check started (after
 	// the update); the merge is refused when the branch moved since.
-	Checked string     `json:"checked,omitempty"`
-	Merge   *LandMerge `json:"merge,omitempty"`
-	Error   string     `json:"error,omitempty"`
+	Checked string `json:"checked,omitempty"`
+	// Hooks are the pre-land hooks of this repo, in order; a dry run lists
+	// them as planned.
+	Hooks []LandHookResult `json:"hooks,omitempty"`
+	Merge *LandMerge       `json:"merge,omitempty"`
+	// Pushed says that the merged default branch is on origin.
+	Pushed    bool   `json:"pushed"`
+	PushError string `json:"push_error,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// LandHookResult is one pre-land hook in one repo.
+type LandHookResult struct {
+	Name string `json:"name"`
+	// Kind is "run" or the builtin's name.
+	Kind string `json:"kind"`
+	// Planned is set by a dry run: the hook would run.
+	Planned      bool    `json:"planned,omitempty"`
+	Exit         int     `json:"exit"`
+	TimedOut     bool    `json:"timed_out,omitempty"`
+	DurationSecs float64 `json:"duration_secs"`
+	// Output is the end of the output, on a failure.
+	Output string `json:"output,omitempty"`
+	// Changed are the worktree's paths that the hook changed, as git status
+	// --porcelain shows them. A hook only detects, so a change fails it.
+	Changed []string `json:"changed,omitempty"`
+}
+
+// Failed reports whether the hook ran and found a problem.
+func (h LandHookResult) Failed() bool {
+	return !h.Planned && (h.Exit != 0 || h.TimedOut || len(h.Changed) > 0)
 }
 
 // Lands reports whether the repo has something to merge.
@@ -131,6 +170,10 @@ type Land struct {
 	CloseOrder   []string             `json:"close_order"`
 	Closed       []string             `json:"closed"`
 	KeepWorkflow bool                 `json:"keep_workflow,omitempty"`
+	// Push says that this land pushes what it merged (land.push).
+	Push bool `json:"push,omitempty"`
+	// Auto says that the daemon started this land by itself (land.auto).
+	Auto bool `json:"auto,omitempty"`
 	// WorkflowRemoved says that the cleanup removed the branch and the
 	// worktrees; WorkflowError why it did not.
 	WorkflowRemoved bool       `json:"workflow_removed"`
@@ -168,6 +211,9 @@ const LandWorker = "land"
 // its start (plan section 5.2).
 type Settings struct {
 	MergeStyle string `json:"merge_style,omitempty"`
+	// AutoLand is `feature start --auto-land`: the daemon lands the run by
+	// itself when it is ready_to_land, as with the project's land.auto.
+	AutoLand bool `json:"auto_land,omitempty"`
 }
 
 // LandOptions is what `feature land` takes.

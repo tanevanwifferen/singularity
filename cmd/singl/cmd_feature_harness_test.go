@@ -49,6 +49,8 @@ func (h *featureHarness) restart() {
 func (h *featureHarness) sweep() {
 	h.t.Helper()
 	h.svc.Feature.(interface{ SweepFeatureRuns(context.Context) }).SweepFeatureRuns(context.Background())
+	// The sweep lands in goroutines of its own (land.auto).
+	h.svc.Feature.(interface{ WaitAutoLands() }).WaitAutoLands()
 }
 
 func testIssue(id, kind, title string, change ...func(*beads.Issue)) beads.Issue {

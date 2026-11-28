@@ -45,7 +45,7 @@ func TestDecoratorUsesTheBeadOfTheWork(t *testing.T) {
 	host, heads := &contextHost{}, headLog{}
 	dir := t.TempDir()
 	flows := oneFlow{flow.Flow{ID: "f1", QueueID: "flow-f1", WorkDir: dir, BeadsDir: "/p/web/.beads"}}
-	decorate := beadsDecorator(host, heads, flows)
+	decorate := beadsDecorator(host, heads, flows, nil)
 
 	for name, c := range map[string]struct {
 		task queue.Task
@@ -78,7 +78,7 @@ func TestDecoratorRecordsHeadsOnce(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	decorate := beadsDecorator(host, heads, oneFlow{})
+	decorate := beadsDecorator(host, heads, oneFlow{}, nil)
 	task := queue.Task{ID: "t1", WorkDir: dir, BeadID: "t-1", BeadsDir: "/x/.beads"}
 	decorate(context.Background(), task)
 	if _, ok := heads["t1"]["."]; !ok {
@@ -96,7 +96,7 @@ func TestDecoratorRecordsHeadsOnce(t *testing.T) {
 func TestDecoratorNamesTheFeatureRun(t *testing.T) {
 	host, dir := &contextHost{}, t.TempDir()
 	flows := oneFlow{flow.Flow{ID: "f1", QueueID: "flow-f1", WorkDir: dir, BeadsDir: "/p/.beads", RunID: "fr7"}}
-	decorate := beadsDecorator(host, headLog{}, flows)
+	decorate := beadsDecorator(host, headLog{}, flows, nil)
 	paragraph, _ := decorate(context.Background(), queue.Task{ID: "t1", QueueID: "flow-f1", WorkDir: dir})
 	for _, want := range []string{"paragraph\n\nYou work in feature run fr7.", "--deps discovered-from:<bead>",
 		"Do not close, reopen or reassign"} {
@@ -111,5 +111,26 @@ func TestDecoratorNamesTheFeatureRun(t *testing.T) {
 	if paragraph, _ := decorate(context.Background(),
 		queue.Task{ID: "t2", QueueID: "flow-f1", WorkDir: "/elsewhere"}); paragraph != "paragraph" {
 		t.Errorf("a stranger's paragraph = %q", paragraph)
+	}
+}
+
+// Every agent of a feature run's flow gets the run's runtime environment;
+// other agents do not.
+func TestDecoratorGivesTheRunEnv(t *testing.T) {
+	host, dir := &contextHost{}, t.TempDir()
+	flows := oneFlow{flow.Flow{ID: "f1", QueueID: "flow-f1", WorkDir: dir, BeadsDir: "/p/.beads", RunID: "fr7"}}
+	asked := ""
+	decorate := beadsDecorator(host, headLog{}, flows, func(run string) []string {
+		asked = run
+		return []string{"API_PORT=18110", "SINGL_RUN=" + run}
+	})
+	_, env := decorate(context.Background(), queue.Task{ID: "t1", QueueID: "flow-f1", WorkDir: dir})
+	if asked != "fr7" || strings.Join(env, " ") != "API_PORT=18110 SINGL_RUN=fr7" {
+		t.Errorf("asked %q, env %v", asked, env)
+	}
+	asked = ""
+	if _, env := decorate(context.Background(), queue.Task{ID: "t2", QueueID: "q1", WorkDir: dir}); len(env) != 0 ||
+		asked != "" {
+		t.Errorf("a plain task got %v (asked %q)", env, asked)
 	}
 }

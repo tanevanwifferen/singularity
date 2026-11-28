@@ -29,7 +29,11 @@ func wireBeads(services *service.Services, runner *queue.EngineRunner, tasks *qu
 	if !ok {
 		return beadsync.New(nil, nil, nil)
 	}
-	runner.SetTaskDecorator(beadsDecorator(host, tasks, flows))
+	var runEnv func(string) []string
+	if envs, ok := services.Feature.(runEnvHost); ok {
+		runEnv = envs.RunEnv
+	}
+	runner.SetTaskDecorator(beadsDecorator(host, tasks, flows, runEnv))
 	lifecycle := beadsync.New(flows, tasks, host)
 	if settler, ok := services.Feature.(beadsync.RunSettler); ok {
 		lifecycle.SetRunSettler(settler)
@@ -42,6 +46,12 @@ func wireBeads(services *service.Services, runner *queue.EngineRunner, tasks *qu
 	return lifecycle
 }
 
+// runEnvHost gives the runtime environment of a feature run (plan section
+// 5.3), for the agents of its flows.
+type runEnvHost interface {
+	RunEnv(runID string) []string
+}
+
 type headRecorder interface {
 	SetBeadHeads(taskID string, heads map[string]string) error
 }
@@ -50,8 +60,11 @@ type flowGetter interface {
 	Get(flowID string) (flow.Flow, error)
 }
 
-// beadsDecorator runs just before a task's agent is spawned.
-func beadsDecorator(host beadsHost, tasks headRecorder, flows flowGetter) queue.TaskDecorator {
+// beadsDecorator runs just before a task's agent is spawned. runEnv, when
+// set, gives the runtime environment of a feature run: every agent of the
+// run's flows gets it.
+func beadsDecorator(host beadsHost, tasks headRecorder, flows flowGetter,
+	runEnv func(runID string) []string) queue.TaskDecorator {
 	return func(ctx context.Context, t queue.Task) (string, []string) {
 		// Taken now, with no agent of the task having run, so a commit
 		// made by earlier work in the directory is not credited to it.
@@ -66,8 +79,13 @@ func beadsDecorator(host beadsHost, tasks headRecorder, flows flowGetter) queue.
 			dir = f.BeadsDir
 		}
 		paragraph, env := host.AgentContext(ctx, t.WorkDir, dir)
-		if paragraph != "" && ofFlow && f.RunID != "" {
-			paragraph += "\n\n" + beads.RunParagraph(f.RunID)
+		if ofFlow && f.RunID != "" {
+			if paragraph != "" {
+				paragraph += "\n\n" + beads.RunParagraph(f.RunID)
+			}
+			if runEnv != nil {
+				env = append(env, runEnv(f.RunID)...)
+			}
 		}
 		return paragraph, env
 	}

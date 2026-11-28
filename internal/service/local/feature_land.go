@@ -96,18 +96,27 @@ func (s *localFeatureService) Land(ctx context.Context, target service.BeadsTarg
 	ctx = context.WithoutCancel(ctx)
 	s.landing.Store(id, true)
 	defer s.landing.Delete(id)
-	return s.land(ctx, id, cfg, opts)
+	return s.land(ctx, id, cfg, opts, false)
 }
 
-// land runs a land with the project's land lock held.
+// land runs a land with the project's land lock held. auto says that the
+// daemon starts it by itself (land.auto).
 func (s *localFeatureService) land(ctx context.Context, id string, cfg project.FeatureRunsConfig,
-	opts service.FeatureLandOptions) (*service.FeatureLandResult, error) {
+	opts service.FeatureLandOptions, auto bool) (*service.FeatureLandResult, error) {
 	var refused *service.FeatureLandResult
 	warnings := cfg.Unsupported()
 	for i, w := range warnings {
 		warnings[i] = "projects.json sets " + w + ", which this version does not do"
 	}
 	err := s.withRun(service.BeadsTarget{}, id, func(run *featurerun.Run) error {
+		// The sweep chose the run from an earlier list: a land by itself
+		// starts only from ready_to_land, never as a retry of a failed land.
+		if auto && run.State != featurerun.StateReadyToLand {
+			refused = landResultOf(run, false)
+			refused.Outcome, refused.Reason = featurerun.LandRefused, fmt.Sprintf("feature run %s is %s now, "+
+				"and a land by itself starts only from ready_to_land", run.ID, run.State)
+			return nil
+		}
 		// Nobody lands this project now, so a run that says landing was
 		// left so by a daemon that stopped.
 		if run.State == featurerun.StateLanding {
@@ -135,6 +144,7 @@ func (s *localFeatureService) land(ctx context.Context, id string, cfg project.F
 			return nil
 		}
 		run.Land = newLand(run, cfg, opts, s.now())
+		run.Land.Auto = auto
 		run.State = featurerun.StateLanding
 		return s.runs.Put(run)
 	})
@@ -166,11 +176,18 @@ func (s *localFeatureService) resumeRefusal(ctx context.Context, run *featurerun
 }
 
 // resumable reports whether the last land of the run merged everything and
-// only its close or cleanup is left: a land goes on from there.
+// only its push, close or cleanup is left: a land goes on from there.
 func resumable(run *featurerun.Run) bool {
 	l := run.Land
 	return l != nil && (run.State == featurerun.StateLandFailed || run.State == featurerun.StateLanding) &&
-		(l.Phase == featurerun.LandPhaseClose || l.Phase == featurerun.LandPhaseCleanup) && l.Merged()
+		afterMerge(l.Phase) && l.Merged()
+}
+
+// afterMerge reports whether a land in phase has merged everything it
+// lands.
+func afterMerge(phase string) bool {
+	return phase == featurerun.LandPhasePush || phase == featurerun.LandPhaseClose ||
+		phase == featurerun.LandPhaseCleanup
 }
 
 // newLand is the record of a new land. A repo that an earlier land of the
@@ -212,6 +229,10 @@ func (s *localFeatureService) landRefusal(ctx context.Context, run *featurerun.R
 		return fmt.Sprintf("feature run %s is %s", run.ID, run.State)
 	case run.Releasing:
 		return fmt.Sprintf("feature run %s is being abandoned", run.ID)
+	case s.setupRunning(run.ID):
+		return fmt.Sprintf("feature run %s is starting: its setup runs now", run.ID)
+	case setupRefusal(run) != "":
+		return setupRefusal(run)
 	}
 	if err := s.busy(run, ""); err != nil {
 		return err.Error()
@@ -403,6 +424,11 @@ func (s *localFeatureService) dryRun(ctx context.Context, id string, cfg project
 	}
 	if len(conflicts) > 0 {
 		out.Outcome, out.Reason = featurerun.LandConflict, conflictReason(run, conflicts)
+	}
+	plannedHooks(cfg, out.Repos)
+	if cfg.Push() {
+		out.Warnings = append(out.Warnings, "projects.json sets land.push: the land pushes each merged default "+
+			"branch to origin")
 	}
 	return out, nil
 }

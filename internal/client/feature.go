@@ -6,11 +6,13 @@ import (
 	"gitlab.com/tanevanwifferen1/singularity/internal/api"
 )
 
-// FeatureStart calls Feature.Start. It can take minutes: it fetches, creates
-// worktrees and claims every bead of the scope.
+// FeatureStart calls Feature.Start. It can take long: it fetches, creates
+// worktrees, claims every bead of the scope and runs the project's setup,
+// which may take as long as check_timeout_secs. So the caller's ctx alone
+// bounds the wait, as for FeatureLand.
 func (c *Client) FeatureStart(ctx context.Context, req api.FeatureStartRequest) (*api.FeatureStartResult, error) {
 	var res api.FeatureStartResult
-	if err := c.post(ctx, "/api/feature/start", req, &res); err != nil {
+	if err := c.postUnbounded(ctx, "/api/feature/start", req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -52,10 +54,12 @@ func (c *Client) FeatureProgress(ctx context.Context, req api.FeatureRunRequest)
 	return &res, nil
 }
 
-// FeatureAbandon calls Feature.Abandon.
+// FeatureAbandon calls Feature.Abandon. It runs the project's teardown,
+// which may take as long as check_timeout_secs, so the caller's ctx alone
+// bounds the wait.
 func (c *Client) FeatureAbandon(ctx context.Context, req api.FeatureAbandonRequest) (*api.FeatureAbandonResult, error) {
 	var res api.FeatureAbandonResult
-	if err := c.post(ctx, "/api/feature/abandon", req, &res); err != nil {
+	if err := c.postUnbounded(ctx, "/api/feature/abandon", req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil

@@ -129,8 +129,15 @@ func lastLand(run *featurerun.Run) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "It ended %s: %s\n", l.Outcome, l.Error)
 	for _, name := range slices.Sorted(maps.Keys(l.Repos)) {
-		if r := l.Repos[name]; len(r.Conflicts) > 0 {
+		r := l.Repos[name]
+		if len(r.Conflicts) > 0 {
 			fmt.Fprintf(&b, "\nConflicts in %s: %s\n", name, strings.Join(r.Conflicts, ", "))
+		}
+		for _, h := range r.Hooks {
+			if h.Failed() {
+				fmt.Fprintf(&b, "\nThe pre-land hook %s (%s) failed in %s (exit %d); its output ends with:\n\n```\n%s\n```\n",
+					h.Name, h.Kind, name, h.Exit, h.Output)
+			}
 		}
 	}
 	if c := l.Check; c != nil && c.Output != "" {

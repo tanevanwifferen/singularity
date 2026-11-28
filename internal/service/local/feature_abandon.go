@@ -102,12 +102,21 @@ func (s *localFeatureService) Abandon(ctx context.Context, target service.BeadsT
 		return nil, err
 	}
 	var out *service.FeatureAbandonResult
+	// The sweep leaves the teardown of this run to this call.
+	s.ending.Store(id, true)
+	defer s.ending.Delete(id)
 	err := s.withRun(target, id, func(run *featurerun.Run) error {
 		if run.State.Terminal() {
 			return conflictf("feature run %s is %s already", run.ID, run.State)
 		}
 		if _, now := s.landing.Load(run.ID); now {
 			return conflictf("feature run %s is landing now; wait for the land to end", run.ID)
+		}
+		// Its teardown could run before the setup ends, and leave what the
+		// setup made after it.
+		if s.setupRunning(run.ID) {
+			return conflictf("feature run %s is starting: its setup runs now. Abandon it once `singl feature "+
+				"start` has answered (a setup that fails ends the run by itself)", run.ID)
 		}
 		if run.Land != nil && run.Land.AnyMerged() {
 			return conflictf("feature run %s is merged into a default branch in part, and an abandon would give "+
@@ -140,19 +149,30 @@ func (s *localFeatureService) Abandon(ctx context.Context, target service.BeadsT
 			Project: run.Project, BeadsDir: run.BeadsDir, Run: run.Info(),
 			Released: done.released, Left: done.left, Warnings: done.warnings,
 		}
-		if removeWorkflow {
-			if err := s.removeRunWorkflow(ctx, run); err != nil {
-				out.WorkflowError = err.Error()
-			} else {
-				out.WorkflowRemoved = true
-			}
-		}
-		if !out.WorkflowRemoved {
-			out.RemoveCommand = removeCommand(run)
-		}
 		return nil
 	})
-	return out, err
+	if err != nil || out == nil {
+		return out, err
+	}
+	// Outside the run's lock, as a teardown may take minutes; before the
+	// workflow goes, as it runs there.
+	ctx = context.WithoutCancel(ctx)
+	if why := s.teardown(ctx, id); why != "" {
+		out.Warnings = append(out.Warnings, why+"; the slot is free all the same")
+	}
+	run, _ := s.runs.Get(id)
+	out.Run = run.Info()
+	if removeWorkflow {
+		if err := s.removeRunWorkflow(ctx, run); err != nil {
+			out.WorkflowError = err.Error()
+		} else {
+			out.WorkflowRemoved = true
+		}
+	}
+	if !out.WorkflowRemoved {
+		out.RemoveCommand = removeCommand(run)
+	}
+	return out, nil
 }
 
 // removeRunWorkflow is `workflows remove` for the run's branch. That finds a

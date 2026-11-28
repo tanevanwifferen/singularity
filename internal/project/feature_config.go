@@ -38,10 +38,12 @@ type FeatureRunsConfig struct {
 	HouseRules       string      `json:"house_rules,omitempty"`
 	HouseRulesFile   string      `json:"house_rules_file,omitempty"`
 	MergeRules       string      `json:"merge_rules,omitempty"`
-	// Not read by this version (plan sections 5.1 and 5.3); kept so that a
-	// rewrite of projects.json does not drop them.
+	// Runtime is the runtime resources of the runs (plan section 5.3,
+	// feature_config_runtime.go).
+	Runtime *RuntimeConfig `json:"runtime,omitempty"`
+	// Not read by this version (plan section 5.1); kept so that a rewrite
+	// of projects.json does not drop it.
 	FlowDefaults json.RawMessage `json:"flow_defaults,omitempty"`
-	Runtime      json.RawMessage `json:"runtime,omitempty"`
 }
 
 // LandConfig is the land block of feature_runs.
@@ -51,12 +53,35 @@ type LandConfig struct {
 	Base           string `json:"base,omitempty"`
 	MergeStyle     string `json:"merge_style,omitempty"`
 	AllowSkipCheck bool   `json:"allow_skip_check,omitempty"`
-	// Not done by this version: a land never pushes and never starts by
-	// itself, and runs no hooks and no after-land command.
-	Push      bool            `json:"push,omitempty"`
-	Auto      bool            `json:"auto,omitempty"`
-	AfterLand string          `json:"after_land,omitempty"`
-	Hooks     json.RawMessage `json:"hooks,omitempty"`
+	// Push pushes each merged default branch to origin after the merge.
+	// Off by default: a land pushes nothing unless this says so.
+	Push bool `json:"push,omitempty"`
+	// Auto lands a run by itself when it is ready_to_land ("merge when
+	// green").
+	Auto bool `json:"auto,omitempty"`
+	// Hooks are the pre-land hooks: they run after the update, on the
+	// updated branch, and only detect (open question 5).
+	Hooks []LandHook `json:"hooks,omitempty"`
+	// AfterLand is not done by this version.
+	AfterLand string `json:"after_land,omitempty"`
+}
+
+// Push reports whether a land pushes the default branches it merged.
+func (c *FeatureRunsConfig) Push() bool {
+	return c != nil && c.Land != nil && c.Land.Push
+}
+
+// AutoLand reports whether the project lands its runs by itself.
+func (c *FeatureRunsConfig) AutoLand() bool {
+	return c != nil && c.Land != nil && c.Land.Auto
+}
+
+// Hooks are the pre-land hooks.
+func (c *FeatureRunsConfig) Hooks() []LandHook {
+	if c == nil || c.Land == nil {
+		return nil
+	}
+	return c.Land.Hooks
 }
 
 // MergeStyle is the configured merge style, or the default.
@@ -91,22 +116,8 @@ func (c *FeatureRunsConfig) Unsupported() []string {
 		s := strings.TrimSpace(string(raw))
 		return s != "" && s != "null" && s != "[]" && s != "{}"
 	}
-	if c.Land != nil {
-		if c.Land.Push {
-			out = append(out, "land.push (nothing is pushed)")
-		}
-		if c.Land.Auto {
-			out = append(out, "land.auto (a land starts only by `feature land`)")
-		}
-		if c.Land.AfterLand != "" {
-			out = append(out, "land.after_land (not run)")
-		}
-		if set(c.Land.Hooks) {
-			out = append(out, "land.hooks (not run)")
-		}
-	}
-	if set(c.Runtime) {
-		out = append(out, "runtime (no slots and no env)")
+	if c.Land != nil && c.Land.AfterLand != "" {
+		out = append(out, "land.after_land (not run)")
 	}
 	if set(c.FlowDefaults) {
 		out = append(out, "flow_defaults (not applied)")
@@ -135,6 +146,12 @@ func (c *FeatureRunsConfig) Validate() error {
 			return fmt.Errorf("land.base %q is not supported: a land goes into the local default branch (%q)",
 				c.Land.Base, BaseLocal)
 		}
+		if err := validateHooks(c.Land.Hooks); err != nil {
+			return err
+		}
+	}
+	if err := c.Runtime.validate(); err != nil {
+		return err
 	}
 	for _, p := range placeholder.FindAllString(c.BranchTemplate, -1) {
 		if p != "{target}" && p != "{slug}" {
@@ -160,12 +177,16 @@ func (l *Loader) FeatureRuns(key string) (FeatureRunsConfig, error) {
 	if def.FeatureRuns == nil {
 		return FeatureRunsConfig{}, nil
 	}
-	cfg := *def.FeatureRuns
-	if cfg.Land != nil {
-		land := *cfg.Land
-		cfg.Land = &land
+	cfg := def.FeatureRuns.clone()
+	err := cfg.Validate()
+	if err == nil {
+		names := make([]string, len(def.Repos))
+		for i, repo := range def.Repos {
+			names[i] = repo.Name
+		}
+		err = validateHookRepos(cfg.Hooks(), names)
 	}
-	if err := cfg.Validate(); err != nil {
+	if err != nil {
 		return FeatureRunsConfig{}, fmt.Errorf("projects.json, project %s, feature_runs: %w", key, err)
 	}
 	return cfg, nil

@@ -149,12 +149,12 @@ func TestFeatureLandSettingsAndFlags(t *testing.T) {
 		t.Errorf("--no-check: %d %s", code, errOut)
 	}
 	h.setFeatureRuns(project.FeatureRunsConfig{Check: "false", Land: &project.LandConfig{MergeStyle: project.MergeStyleFF,
-		AllowSkipCheck: true, Push: true}})
+		AllowSkipCheck: true, AfterLand: "deploy"}})
 	res := h.land(0, "--no-check", "--keep-workflow")
 	if res.MergeStyle != project.MergeStyleSquash || res.Check == nil || !res.Check.Skipped || res.WorkflowRemoved {
 		t.Errorf("land = %+v", res)
 	}
-	if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "land.push") }) {
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "land.after_land") }) {
 		t.Errorf("warnings = %v", res.Warnings)
 	}
 	if p := parents(t, h.api, "main"); len(p) != 1 {

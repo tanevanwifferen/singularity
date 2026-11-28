@@ -8,7 +8,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/api"
@@ -122,6 +124,8 @@ func runFeatureStart(ctx context.Context, args []string) int {
 	fs.StringVar(&opts.BaseDir, "base-dir", "", "base directory for worktrees, as for `workflows create`")
 	rulesFile := fs.String("rules-file", "", "file with house rules for this run")
 	fs.BoolVar(&opts.NoOverlap, "no-overlap", false, "refuse to start when another run holds a bead of the graph")
+	fs.BoolVar(&opts.AutoLand, "auto-land", false,
+		"land the run by itself when it is ready_to_land and the check passes (as the project's land.auto)")
 	if code, done := parseArgs(fs, args); done {
 		return code
 	}
@@ -148,9 +152,12 @@ func runFeatureStart(ctx context.Context, args []string) int {
 	if c == nil {
 		return code
 	}
-	tctx, cancel := context.WithTimeout(ctx, featureTimeout)
-	defer cancel()
-	res, err := c.FeatureStart(tctx, api.FeatureStartRequest{BeadsTarget: choice.target, Options: opts})
+	// A start runs the project's setup, which may take as long as its
+	// check_timeout_secs. An interrupt stops the waiting here only: the
+	// daemon finishes the start (or undoes it when the setup fails).
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	res, err := c.FeatureStart(ctx, api.FeatureStartRequest{BeadsTarget: choice.target, Options: opts})
 	if err != nil {
 		return die(err)
 	}
@@ -243,9 +250,11 @@ func runFeatureAbandon(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "not confirmed: nothing was changed")
 		return 1
 	}
-	tctx, cancel := context.WithTimeout(ctx, featureTimeout)
-	defer cancel()
-	res, err := c.FeatureAbandon(tctx, api.FeatureAbandonRequest{BeadsTarget: target, Run: run,
+	// An abandon runs the project's teardown, as long as its
+	// check_timeout_secs at most; the daemon finishes it after an interrupt.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	res, err := c.FeatureAbandon(ctx, api.FeatureAbandonRequest{BeadsTarget: target, Run: run,
 		RemoveWorkflow: *removeWorkflow})
 	if err != nil {
 		return die(err)

@@ -1705,3 +1705,286 @@ preconditions, dry run), `feature_land_steps.go` (update, check, merge),
     need a lock beside the land lock (the land lock already serializes the
     checks of one project's lands).
 
+
+### M5: pre-land hooks, runtime slots and env, `land.auto`, `land.push`
+
+Code: `internal/project/feature_config_runtime.go` (the `runtime` block and
+the hooks of the config), `internal/featurerun/runtime.go` (the run's
+runtime, `HoldsSlot`, `Env`), `internal/git/land_hooks.go`,
+`internal/service/local/feature_runtime.go` (slots, setup, teardown,
+exclusive, recovery), `feature_land_hooks.go`, `feature_land_auto.go` (push
+and auto land), `internal/daemon/beads.go` (the env of agents). Numbers go
+on from M4. Note 85's list of keys that are "not acted on" is now only
+`land.after_land` and `flow_defaults`.
+
+**Hooks (sections 3.6 step 4 and 6c)**
+
+95. **A hook runs per repo, and `dirs` are relative to the repo's root.**
+    The example of section 5.1 has `"dirs": ["api/db/migrations"]`, relative
+    to the workflow dir. Here that is `"repos": ["api"], "dirs":
+    ["db/migrations"]`. A hook runs in every repo that lands (not one with no
+    commits, not one that an earlier land merged), or in those of `repos`; a
+    repo name that the project lacks is `BAD_REQUEST`. A `run` hook is
+    `sh -c` in the repo's worktree. Each hook is bounded by
+    `check_timeout_secs`. Every hook runs, also after one failed, so that
+    the update flow sees every problem; any failure is `hook_failed`, with
+    nothing merged and the update merge kept on the branch, as after a
+    failed check. `--no-check` does not skip the hooks. The update flow's
+    goal quotes each failed hook's output. The hook script is read from the
+    run's branch (the updated tree), not from the main checkout as
+    `house_rules_file` is.
+96. **The hook environment.** `SINGL_BASE_COMMIT` is the default branch that
+    the update brought in (`default_at_update`). `SINGL_MERGE_BASE` is the
+    merge base of the branch *before* the update with that commit (after the
+    update it would always be `SINGL_BASE_COMMIT`). `SINGL_ADDED_FILES` lists
+    what the branch adds compared with `SINGL_BASE_COMMIT`, not with the
+    merge base: after the update, a diff from the merge base also lists the
+    files that the default branch added. It is `git diff --no-renames
+    --diff-filter=A`, so a renamed file counts as added. Also set:
+    `SINGL_REPO`, `SINGL_DEFAULT_BRANCH`, `SINGL_FEATURE_BRANCH`,
+    `SINGL_FEATURE_COMMIT` (the tip that is checked and merged), and the
+    run's runtime env (note 101). The tip is recorded at the start of the
+    hooks step now (before: of the check), so the merge refuses a commit
+    made during the hooks too (`branch_moved`).
+97. **`ordered_prefix`** looks at the entries directly in each directory
+    (files and directories). An entry is new when the tip has it and
+    `SINGL_BASE_COMMIT` has not. A name that does not start with a digit is
+    not looked at (a README or `.gitkeep`). Numbers compare as numbers of
+    any length (`0042` = `42`, `20261127` > `0043`). A new number must be
+    above every number in that directory on the default branch. Two new
+    entries may share a number only when their names agree up to the first
+    dot (`0044_x.up.sql`, `0044_x.down.sql`). A directory that the default
+    branch lacks takes any number. The output names the file, its number,
+    and the highest entry on the default branch.
+98. A dry run lists the hooks of each repo with `planned: true` and runs
+    none (there is still no `--dry-run --check`, note 76).
+
+**Runtime (section 5.3)**
+
+99. **Slots count from 0**, as in the section 3.2 example (`fr2` has slot 1
+    while `fr1` lives). The slot is chosen before the workflow is made, so a
+    start with no free slot makes nothing and claims nothing (section 3.2
+    puts the slot after the claims). **No table of slots exists: the run
+    records decide.** A run holds its slot while it has not ended, and
+    after the end until its teardown has ended. So a restart cannot leak a
+    slot or give one twice. A per-project lock is held from the choice to
+    the first save of the run. **A failed teardown frees the slot too**, with
+    a warning: otherwise one broken script would hold a slot for ever, and
+    only an edit of the record would free it.
+100. **A run copies its runtime at the start**: the env with the
+    placeholders filled in, `setup`, `teardown` and `exclusive`, so the
+    teardown removes what the setup made, with the same env (section 5.2).
+    An edit applies to new runs only. A run without the block (or from
+    before M5) gets no slot and no env, not even the `SINGL_*` names.
+    `{slot}` and `{port}` need `slots`, `{port}` needs `port_base`, and
+    `port_step` defaults to 1. Unknown placeholders and bad names are
+    `BAD_REQUEST`.
+101. **The env** is the filled-in `env` plus `SINGL_RUN`, `SINGL_BRANCH`,
+    `SINGL_WORKFLOW_DIR` and `SINGL_SLOT`. The daemon adds it, after
+    `BEADS_DIR`, to every agent of a run flow (bead flows and update flows,
+    all steps). The setup, the teardown, the hooks and the check get it on
+    top of the daemon's environment. `feature status` shows it in
+    `run.runtime.env`.
+102. **Setup and teardown** run `sh -c` in the workflow dir, bounded by
+    `check_timeout_secs`, with no lock held. **Nothing ever runs in a main
+    checkout**: a workflow dir that is gone is recorded as an error, and
+    nothing runs anywhere else. The setup runs after the claims and the
+    first save, before `start` answers. If it fails, the teardown runs and
+    then the start's undo, and the start is `CONFLICT` with the output.
+    While the setup runs, the run exists and is `active`; a `feature flow`
+    in that moment is not refused. Each command runs once: its start is
+    saved before it runs. One that a stop cut off is ended by the next sweep
+    with that error, and is not run again. The teardown runs in the land's
+    cleanup step (before the workflow is removed, also with
+    `--keep-workflow`), at an abandon (after the run is abandoned, before
+    `--remove-workflow`), after a failed setup, and from the sweep for an
+    ended run whose teardown never started (the daemon stopped in between).
+    A failed teardown is a warning of the land or the abandon, not a failure.
+103. **`exclusive` names steps, not only `check`.** Section 5.3 says that
+    `exclusive: ["check"]` makes checks run one at a time per project. The
+    land lock already does that, because only a land runs the check. So
+    `exclusive` takes any of `setup`, `hooks`, `check` and `teardown`, and
+    all the named steps of all runs of the project share one lock. For
+    example, `["check", "setup"]` keeps a new run's setup from running
+    during another run's check. `["check"]` alone gives nothing beyond the
+    land lock today. A setup and a teardown use the run's copy of the list
+    (note 100); the hooks and the check use `projects.json` at land time, as
+    they read their commands then. A lock across projects (one host) is not
+    done.
+
+**`land.auto` and `land.push`**
+
+104. **`land.auto`** is read from `projects.json` at each sweep, or comes
+    from the run's `feature start --auto-land` (`settings.auto_land`).
+    "Green" needs a check: without `check` nothing is landed by itself, and
+    the log says why. The sweep lands each `ready_to_land` run, one after
+    the other, at the end of the sweep and in the sweep (so a long check
+    delays the next sweep). If the land lock is held, it tries at the next
+    sweep. The land is the same as `feature land` (`land.auto: true` in the
+    record). A refusal changes nothing, and the next sweep tries again. A
+    land that fails leaves the run `land_failed`, and the daemon does not
+    try it again. The run lands by itself again only when it is
+    `ready_to_land` again (after an update flow).
+105. **`land.push` is read at land time**, not copied at the start
+    (section 5.2 copies land settings). So an owner who turns it off stops
+    every push at once. A new phase `push` comes after the merge. It pushes
+    each merge commit as `<commit>:refs/heads/<default>` to `origin`: never
+    forced, two minutes at most, no prompt. A repo whose fetched
+    `origin/<default>` has the commit already counts as pushed. A failure is
+    `push_failed`: everything stays merged, nothing is closed, and the run is
+    resumable (note 81). A new land pushes what is left and closes. With
+    `push` turned off, it only closes. A restart after the merge goes on
+    with the push phase. The cleanup's `workflows remove` still deletes the
+    run's branch on origin when it is there (note 80).
+106. **New outcomes:** `hook_failed` and `push_failed`. **New phases:**
+    `hooks` (between update and check) and `push` (between merge and
+    close). Per repo, the land record has `hooks`, `pushed`, `push_error` and
+    `feature_at_update`. The run has `runtime`.
+
+**The four M4 review findings**
+
+107. (a) An error of a step that is not a finding of that step (bd or git
+    could not run, a save failed) gets an outcome from its phase:
+    `hook_failed` or `check_failed` before the merge, `merge_failed` in the
+    update or the merge (`partial` when a repo is merged), `push_failed` in
+    the push, and `close_failed` in the close and the cleanup. The run is
+    `land_failed` as before, and a land goes on from there. (b) prime.md
+    step 8 of 2d says what to do on `merge_failed` (and on `hook_failed` and
+    `push_failed`). (c) `finishOrphan` reads the config first. When the
+    config is not valid, the run stays `land_failed` and the reason says to
+    fix `projects.json`. It does not stay `landing`. (d) "files moved in"
+    is printed only for a merge that happened.
+
+**Not done, and for M6**
+
+108. `land.after_land` (section 3.6 step 9) is in neither the M4 nor the M5
+    row of section 9. It is still not run, and a land warns. The same
+    applies to `flow_defaults`.
+109. For M6 (the TUI): `run.slot`, `run.runtime` (env, `setup_run`,
+    `teardown_run`, each with exit and error), and per repo of `run.land`:
+    `hooks` (name, kind, exit, output), `pushed` and `push_error`;
+    `run.land.auto` says that the daemon started the land. `feature status`
+    prints one "Runtime:" line, and the TUI can show the same.
+110. Test time: with M5's tests, `go test -race -count=1 ./cmd/singl/`
+    takes 295 s on this host, with the real-bd tests (default timeout: 600
+    s).
+
+**The M5 review findings (round 2)**
+
+111. **A hook that changes a worktree fails** (open question 5 is now
+    enforced, not only said). Before and after each `run` hook, the daemon
+    reads `git status --porcelain --untracked-files=all` of every worktree
+    of the run (ignored files are not looked at; nested worktrees are left
+    out of their parent). Any difference fails the hook, also with exit 0:
+    `changed` in its result lists the entries (at most 50), its output ends
+    with them, and the land is `hook_failed` with nothing merged and no
+    check run. The changes are left uncommitted: the daemon does not remove
+    them, as it cannot tell what is whose. A new land then refuses (the
+    worktrees have uncommitted changes, note 94's precondition), so the
+    check never passes on files that the merge does not take; the update
+    flow's agents see them (note 49) and commit what is right, under review.
+    As a land starts only with clean worktrees, "before" is empty in
+    practice, and a further edit of a file that was already changed would
+    not be seen. `ordered_prefix` reads git objects only and is not
+    watched. The check is not watched either: it may write build output,
+    and the merge takes the checked commit (note 90).
+112. **Output is bounded in bytes.** While a setup, teardown, hook or check
+    runs, the daemon keeps only the last 64 KiB of its output. The record
+    (and so the update flow's goal) keeps the last 100 lines and at most
+    16 KiB of them, cut at a character, with `[cut] ...` in front when cut.
+113. **An auto land starts only from `ready_to_land`**, checked again under
+    the run's lock: a run that a manual land left `land_failed` after the
+    sweep listed it is refused, not retried.
+114. **Auto lands do not hold up the sweep** (changes note 104). The sweep
+    starts, per project, one goroutine that lands that project's due runs
+    one after the other; a project whose goroutine still runs is skipped
+    until the next sweep. So a check of an hour (`check_timeout_secs`)
+    delays neither the sweep of other runs nor the auto lands of other
+    projects. A stop of the daemon does not wait for it: the land is left
+    `landing` and the next start recovers it, as for a manual land.
+115. **`runtime.env` refuses `BEADS_DIR` and every `SINGL_*` name**
+    (`BAD_REQUEST`): the daemon sets them, and a project must not send the
+    agents to another beads database or another run. Other names (`PATH`,
+    `HOME`) are the owner's choice.
+
+**The M5 review findings (round 3)**
+
+116. **`feature start` and `feature abandon` wait as long as the daemon
+    works** (as `land` does, note 78). They run the setup or the teardown
+    inside the request, bounded by `check_timeout_secs` (default 30 min),
+    while the CLI gave up after 10 min (`featureTimeout`, and the client's
+    10-minute backstop). A long setup was then reported as a failure, while
+    the daemon went on and made the run. Now the client sends both without
+    the backstop (`postUnbounded`), and the CLI has no timeout of its own.
+    An interrupt (Ctrl-C, SIGTERM) stops only the wait, and the daemon
+    finishes. The other alternative (to bound setup and teardown below 10
+    min) was not chosen: a `docker compose up --build` may need more, and
+    `check_timeout_secs` is the owner's bound for every project command.
+117. **No teardown while a setup runs** (this changes note 102). The start
+    holds the setup's key (`<run>/setup` in the daemon's command map) from
+    before the first save of the run until it answers. This includes the
+    undo of a failed setup. While the key is held, `abandon` and `land`
+    are refused (`CONFLICT`, "its setup runs now"). The sweep also does not
+    take the setup for one that a stop cut off. Without this, a teardown
+    could end before the setup, and the setup would leave what it made. A
+    `feature flow` during the setup is still not refused (note 102).
+118. **A setup that a stop cut off keeps the run from work** (this changes
+    note 102). The sweep ends such a setup as failed ("stopped while it
+    ran"). It does the same for a live run whose setup never started,
+    because the stop came during the claims ("stopped before it ran").
+    Neither is run again. From then on `feature flow` (bead and update
+    flows) and `feature land` (also a land by itself) are refused with the
+    reason and the command `singl feature abandon --run <id>`. The abandon
+    runs the teardown. The run is not ended by itself: it may hold claims
+    and work that the owner decides about. `feature status` already shows
+    `setup FAILED`.
+119. **The sweep does not wait for a teardown** (this changes note 102, in
+    the spirit of note 114). A teardown that a stop left undone runs in a
+    goroutine of its own, one per run. The command map keeps a second sweep
+    from starting it again. A cut-off setup is still ended in the sweep,
+    because that only writes the record. Tests wait for these goroutines,
+    and for the auto lands, with `WaitAutoLands`.
+
+**Example: a project like looz** (one repo, `looz`, whose check is `make
+check` in a docker stack per worktree, whose main checkout is a live site,
+and whose migrations in `internal/store/migrations` must be numbered after
+the highest on `main`):
+
+```json
+"looz": {
+  "name": "looz",
+  "repos": [{"path": "/mnt/raid1/docker/looz", "name": "looz", "default_branch": "main"}],
+  "feature_runs": {
+    "check": "cd looz && make check",
+    "check_timeout_secs": 3600,
+    "merge_rules": "internal/store/migrations: never renumber a migration that main has; number this branch's new ones after the highest on main.",
+    "land": {
+      "merge_style": "merge",
+      "push": false,
+      "auto": false,
+      "hooks": [
+        {"name": "migration-order", "builtin": "ordered_prefix",
+         "dirs": ["internal/store/migrations"], "repos": ["looz"]}
+      ]
+    },
+    "runtime": {
+      "slots": 2,
+      "teardown": "cd looz && make clean",
+      "exclusive": ["check", "teardown"]
+    }
+  }
+}
+```
+
+The check, the hooks and the teardown run in the run's workflow dir or
+worktree (`<workflow dir>/looz`), where the Makefile picks a compose
+project for that worktree. Nothing runs in `/mnt/raid1/docker/looz`. Only
+the land's fast-forward changes its files there (note 71), and only when
+`main` is checked out there with no changes. `make clean` refuses the main
+checkout by itself. `slots: 2` allows two runs, and so two stacks, at once.
+`exclusive` keeps a teardown (which removes images) from running during a
+check. No `env` is needed, because the Makefile already isolates ports and
+databases per worktree. A project whose stack does not do that would set,
+for example, `"env": {"COMPOSE_PROJECT_NAME": "looz-run{slot}", "APP_PORT":
+"{port}"}` with `port_base`. `push` and `auto` stay off until the owner
+wants them.

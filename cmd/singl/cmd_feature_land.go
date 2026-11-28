@@ -77,6 +77,13 @@ func fmtFeatureLand(res *api.FeatureLandResult) string {
 	for _, name := range slices.Sorted(maps.Keys(res.Repos)) {
 		md += "- " + fmtLandRepo(name, res.Repos[name]) + "\n"
 	}
+	for _, name := range slices.Sorted(maps.Keys(res.Repos)) {
+		for _, h := range res.Repos[name].Hooks {
+			if h.Failed() && h.Output != "" {
+				md += fmt.Sprintf("\nHook `%s` in `%s`:\n\n```\n%s\n```\n", h.Name, name, h.Output)
+			}
+		}
+	}
 	if c := res.Check; c != nil {
 		switch {
 		case c.Skipped:
@@ -121,8 +128,27 @@ func fmtLandRepo(name string, r *featurerun.LandRepo) string {
 		}
 		parts = append(parts, fmt.Sprintf("%s %s `%s` (was `%s`)", m.Style, state, shortCommit(m.Commit),
 			shortCommit(m.DefaultBefore)))
-		if m.CheckedOut != "" {
+		if m.CheckedOut != "" && m.Merged {
 			parts = append(parts, "files moved in "+m.CheckedOut)
+		}
+		switch {
+		case r.Pushed:
+			parts = append(parts, "pushed to origin")
+		case r.PushError != "":
+			parts = append(parts, "push failed: "+oneLine(r.PushError))
+		}
+	}
+	for _, h := range r.Hooks {
+		switch {
+		case h.Planned:
+			parts = append(parts, fmt.Sprintf("hook `%s` would run", h.Name))
+		case len(h.Changed) > 0:
+			parts = append(parts, fmt.Sprintf("hook `%s` FAILED: it changed %d path(s) (exit %d)", h.Name,
+				len(h.Changed), h.Exit))
+		case h.Failed():
+			parts = append(parts, fmt.Sprintf("hook `%s` FAILED (exit %d)", h.Name, h.Exit))
+		default:
+			parts = append(parts, fmt.Sprintf("hook `%s` passed", h.Name))
 		}
 	}
 	if r.Error != "" {

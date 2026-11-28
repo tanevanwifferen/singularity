@@ -46,6 +46,21 @@ type localFeatureService struct {
 	// has the runs that this daemon is landing now.
 	landLocks sync.Map
 	landing   sync.Map
+	// exclusiveLocks has, per project, the lock of the steps that run one
+	// at a time; slotLocks, per project, the lock of a slot's choice.
+	exclusiveLocks sync.Map
+	slotLocks      sync.Map
+	// commands has the setups and teardowns that run now ("<run>/<which>");
+	// ending has the runs that an abandon ends now.
+	commands sync.Map
+	ending   sync.Map
+	// autoLogged is the last reason, per run, why the sweep did not land
+	// it by itself; autoBusy has the projects whose auto lands run now.
+	// background has the goroutines that a sweep starts: auto lands and
+	// the teardowns that a stop left undone.
+	autoLogged sync.Map
+	autoBusy   sync.Map
+	background sync.WaitGroup
 }
 
 func (s *localFeatureService) lock(beadsDir string) (unlock func()) {

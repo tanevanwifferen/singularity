@@ -203,10 +203,15 @@ func (s *localFeatureService) markLanded(ctx context.Context, run *featurerun.Ru
 	}
 }
 
-// landCleanup is step 10: the workflow is removed, unless the land keeps it,
-// and the run is landed. A failed removal leaves the run landed, with the
-// error.
-func (s *localFeatureService) landCleanup(ctx context.Context, id string) error {
+// landCleanup is step 10: the runtime's teardown runs, the workflow is
+// removed, unless the land keeps it, and the run is landed. A failed
+// removal leaves the run landed, with the error.
+func (s *localFeatureService) landCleanup(ctx context.Context, id string, warnings *[]string) error {
+	// The run ends here, so its runtime goes: before the workflow, as the
+	// teardown runs there. Its slot is free once it has ended.
+	if why := s.teardown(ctx, id); why != "" {
+		*warnings = append(*warnings, why)
+	}
 	run, _ := s.runs.Get(id)
 	removed, why := false, ""
 	if !run.Land.KeepWorkflow {
@@ -323,10 +328,11 @@ func (s *localFeatureService) recoverLand(ctx context.Context, run *featurerun.R
 	}
 	ended := s.now()
 	switch {
-	case l.Phase == featurerun.LandPhaseClose || l.Phase == featurerun.LandPhaseCleanup:
+	case afterMerge(l.Phase):
 		l.Error = "the daemon stopped during the " + l.Phase + " step; a land goes on from there"
 	case l.Phase == featurerun.LandPhaseMerge && l.Merged():
-		l.Phase, l.Error = featurerun.LandPhaseClose, "the daemon stopped after the merge; a land goes on with the close"
+		l.Phase, l.Error = featurerun.LandPhasePush, "the daemon stopped after the merge; a land goes on with the "+
+			"push (when the project pushes) and the close"
 	case l.AnyMerged():
 		l.Outcome, l.Error = featurerun.LandPartial, "the daemon stopped during the merge step, after some repos "+
 			"were merged; land again to merge the rest"
@@ -364,20 +370,33 @@ func (s *localFeatureService) recoverLands(ctx context.Context) {
 	}
 }
 
+// finishOrphan ends the land of a run that a stopped daemon left landing,
+// and finishes it when everything is merged. The config is read first: a
+// run that cannot go on stays land_failed with the reason, never landing.
 func (s *localFeatureService) finishOrphan(ctx context.Context, id string) {
 	s.landing.Store(id, true)
 	defer s.landing.Delete(id)
+	listed, ok := s.runs.Get(id)
+	if !ok {
+		return
+	}
+	cfg, cfgErr := s.proj.featureRuns(service.ProjectHandle(listed.Project))
 	resume := false
 	err := s.withRun(service.BeadsTarget{}, id, func(run *featurerun.Run) error {
 		if run.State != featurerun.StateLanding {
 			return nil
 		}
 		s.recoverLand(ctx, run)
-		if resume = resumable(run); resume {
-			run.State, run.Land.Outcome = featurerun.StateLanding, featurerun.LandRunning
+		if !resumable(run) {
+			return nil
+		}
+		if cfgErr != nil {
+			run.Land.Error += "; it cannot go on now, as " + cfgErr.Error() + ". Fix that, then land again"
 			return s.runs.Put(run)
 		}
-		return nil
+		resume = true
+		run.State, run.Land.Outcome = featurerun.StateLanding, featurerun.LandRunning
+		return s.runs.Put(run)
 	})
 	if err != nil {
 		log.Printf("feature runs: %s: after a stopped land: %v", id, err)
@@ -387,11 +406,8 @@ func (s *localFeatureService) finishOrphan(ctx context.Context, id string) {
 		return
 	}
 	run, _ := s.runs.Get(id)
-	cfg, err := s.proj.featureRuns(service.ProjectHandle(run.Project))
-	if err == nil {
-		_, err = s.landSteps(ctx, id, cfg, service.FeatureLandOptions{KeepWorkflow: run.Land.KeepWorkflow}, nil)
-	}
-	if err != nil {
+	opts := service.FeatureLandOptions{KeepWorkflow: run.Land.KeepWorkflow}
+	if _, err = s.landSteps(ctx, id, cfg, opts, nil); err != nil {
 		log.Printf("feature runs: %s: finishing a stopped land: %v", id, err)
 	}
 }

@@ -270,8 +270,11 @@ func (s *localFeatureService) followScope(ctx context.Context, run *featurerun.R
 	}
 }
 
-// SweepFeatureRuns syncs every run that has not ended. The daemon calls it
-// on a timer.
+// SweepFeatureRuns syncs every run that has not ended, finishes what a
+// stopped daemon left of a land, and starts, in goroutines of their own, the
+// teardowns that it left and the lands of the runs that ask for it
+// (land.auto). The daemon calls
+// it on a timer.
 func (s *localFeatureService) SweepFeatureRuns(ctx context.Context) {
 	// A land that a stopped daemon left is ended, or finished when all is
 	// merged, before the run is looked at.
@@ -290,6 +293,10 @@ func (s *localFeatureService) SweepFeatureRuns(ctx context.Context) {
 			log.Printf("feature runs: sweep of %s: %s", listed.ID, problem)
 		}
 	}
+	// The teardowns that a stop left undone, then the lands that the
+	// projects ask the daemon to start by itself: both in goroutines.
+	s.recoverRuntimes(context.WithoutCancel(ctx))
+	s.autoLands(ctx)
 }
 
 func (s *localFeatureService) sweepOne(ctx context.Context, listed *featurerun.Run) (problem string) {

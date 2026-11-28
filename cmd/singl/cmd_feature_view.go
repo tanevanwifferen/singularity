@@ -39,6 +39,9 @@ func fmtFeatureStart(res *api.FeatureStartResult) string {
 		base := run.Base[repo]
 		md += fmt.Sprintf("- `%s` cut from `%s` @ `%s`\n", repo, base.Ref, shortCommit(base.Commit))
 	}
+	if line := fmtRuntime(run); line != "" {
+		md += line + "  \n"
+	}
 	md += fmt.Sprintf("\nClaimed (%d): %s\n", len(res.Claimed), idList(res.Claimed))
 	if len(res.NotClaimed) > 0 {
 		md += "\nNot claimed:\n\n"
@@ -53,6 +56,38 @@ func fmtFeatureStart(res *api.FeatureStartResult) string {
 		}
 	}
 	return md
+}
+
+// fmtRuntime is one line about the run's runtime (slot, setup, teardown),
+// or "" when it has none.
+func fmtRuntime(run featurerun.Info) string {
+	if run.Runtime == nil && run.Slot == nil {
+		return ""
+	}
+	parts := []string{}
+	if run.Slot != nil {
+		parts = append(parts, fmt.Sprintf("slot %d", *run.Slot))
+	}
+	if rt := run.Runtime; rt != nil {
+		for _, c := range []struct {
+			name string
+			run  *featurerun.CommandRun
+		}{{"setup", rt.SetupRun}, {"teardown", rt.TeardownRun}} {
+			switch {
+			case c.run == nil:
+			case c.run.EndedAt == nil:
+				parts = append(parts, c.name+" running")
+			case c.run.Failed():
+				parts = append(parts, fmt.Sprintf("%s FAILED (exit %d) %s", c.name, c.run.Exit, oneLine(c.run.Error)))
+			default:
+				parts = append(parts, c.name+" done")
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Runtime: " + strings.Join(parts, " · ")
 }
 
 func idList(ids []string) string {
@@ -73,6 +108,9 @@ func fmtFeatureStatus(res *api.FeatureStatus) string {
 	}
 	if run.ReleaseError != "" {
 		fmt.Fprintf(&out, "Release error: %s\n", oneLine(run.ReleaseError))
+	}
+	if line := fmtRuntime(run); line != "" {
+		out.WriteString(line + "\n")
 	}
 	var moved []string
 	for _, repo := range slices.Sorted(maps.Keys(run.DefaultMoved)) {

@@ -150,11 +150,14 @@ type Run struct {
 	// Repos are the repositories of the workflow.
 	Repos map[string]Repo `json:"repos"`
 	Base  map[string]Base `json:"base"`
-	// Slot is the runtime slot; null while a project has no runtime config.
-	Slot  *int             `json:"slot"`
-	State State            `json:"state"`
-	Beads map[string]*Bead `json:"beads"`
-	Flows []string         `json:"flows"`
+	// Slot is the runtime slot; null while a project has no runtime slots.
+	Slot *int `json:"slot"`
+	// Runtime is the runtime of the run, fixed at its start; nil when the
+	// project had no runtime block then.
+	Runtime *Runtime         `json:"runtime,omitempty"`
+	State   State            `json:"state"`
+	Beads   map[string]*Bead `json:"beads"`
+	Flows   []string         `json:"flows"`
 	// FlowResults holds, per flow, the last end that was written.
 	FlowResults map[string]*FlowResult `json:"flow_results,omitempty"`
 	// LastFlow is the flow that went to work last: it was started, or set

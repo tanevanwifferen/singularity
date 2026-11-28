@@ -55,12 +55,49 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 	if !beads.ValidID(opts.Target) {
 		return nil, invalidBeads("a target bead is required, got %q", opts.Target)
 	}
-	res, ws, err := s.beads.one(ctx, target, opts.Target)
+	result, run, wf, err := s.startLocked(ctx, target, opts)
 	if err != nil {
 		return nil, err
 	}
+	// startLocked took the setup's key before the first save of the run, so
+	// that from then on until this start answers, no abandon, land or sweep
+	// tears down what the setup may still make (setupRunning).
+	defer s.commands.Delete(commandKey(run.ID, cmdSetup))
+	// The setup runs with no lock held: it may take minutes, and wait for
+	// another run's exclusive step.
+	ctx = context.WithoutCancel(ctx)
+	if c, err := s.runCommandHeld(ctx, run.ID, cmdSetup); err != nil || c.Failed() {
+		cause := err
+		if cause == nil {
+			cause = conflictf("feature run %s did not start, as %s", run.ID, commandFailure(cmdSetup, c))
+		}
+		// The teardown also runs after a failed setup, to remove what it
+		// made in part.
+		if why := s.teardown(ctx, run.ID); why != "" {
+			cause = fmt.Errorf("%w\n%s", cause, why)
+		}
+		return nil, s.withRun(service.BeadsTarget{}, run.ID, func(run *featurerun.Run) error {
+			return s.undoStart(ctx, run, wf, cause)
+		})
+	}
+	if stored, ok := s.runs.Get(run.ID); ok {
+		result.Run = stored.Info()
+	}
+	return result, nil
+}
+
+// startLocked is the part of a start that holds the lock of the target's
+// beads database: the checks, the workflow, the slot, the claims and the
+// record.
+func (s *localFeatureService) startLocked(ctx context.Context, target service.BeadsTarget,
+	opts service.FeatureStartOptions) (*service.FeatureStartResult, *featurerun.Run, *service.FeatureWorkflow, error) {
+	started := false
+	res, ws, err := s.beads.one(ctx, target, opts.Target)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	if res.Project == "" {
-		return nil, invalidBeads("a feature run needs a configured project, and %s belongs to none", res.Repo)
+		return nil, nil, nil, invalidBeads("a feature run needs a configured project, and %s belongs to none", res.Repo)
 	}
 
 	defer s.lock(ws.BeadsDir)()
@@ -69,41 +106,61 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 	ctx = context.WithoutCancel(ctx)
 	issues, index, err := s.listing(ctx, ws.BeadsDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	graph, err := beads.BuildGraph(issues, opts.Target, beads.GraphOptions{AllStates: true})
 	var cycle *beads.CycleError
 	switch {
 	case errors.As(err, &cycle):
-		return nil, errFromSentinel{sentinel: service.ErrConflict, original: err}
+		return nil, nil, nil, errFromSentinel{sentinel: service.ErrConflict, original: err}
 	case err != nil:
-		return nil, mapBeadsErr(err)
+		return nil, nil, nil, mapBeadsErr(err)
 	}
 	if err := s.checkStart(ws.BeadsDir, graph, index[opts.Target], opts); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	cfg, err := s.proj.featureRuns(service.ProjectHandle(res.Project))
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	branch := opts.Branch
 	if branch == "" {
 		branch = runBranch(cfg.BranchTemplate, opts.Target, index[opts.Target].Title)
 	}
 	if err := checkBranchName(branch); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 
+	// The slot is chosen before anything is made, and held from the first
+	// save of the run on.
+	var slot *int
+	if rt := cfg.Runtime; rt != nil && rt.Slots > 0 {
+		defer s.slotLock(res.Project)()
+		n, err := s.freeSlot(res.Project, rt.Slots)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		slot = &n
+	}
 	handle := service.ProjectHandle(res.Project)
 	wf, err := s.proj.createRunWorkflow(handle, branch, opts.BaseDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	run := s.newRun(res.Project, ws.BeadsDir, wf, graph, opts)
-	run.Settings = &featurerun.Settings{MergeStyle: cfg.MergeStyle()}
+	run.Settings = &featurerun.Settings{MergeStyle: cfg.MergeStyle(), AutoLand: opts.AutoLand}
+	run.Slot = slot
+	run.Runtime = newRuntime(cfg.Runtime, run)
+	// Held until Start has ended; given back here when this fails.
+	s.commands.Store(commandKey(run.ID, cmdSetup), true)
+	defer func() {
+		if !started {
+			s.commands.Delete(commandKey(run.ID, cmdSetup))
+		}
+	}()
 	if err := s.runs.Put(run); err != nil {
 		s.runs.Delete(run.ID)
-		return nil, errors.Join(err, s.proj.discardWorkflow(handle, wf))
+		return nil, nil, nil, errors.Join(err, s.proj.discardWorkflow(handle, wf))
 	}
 
 	result := &service.FeatureStartResult{
@@ -115,7 +172,7 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 		switch {
 		case ok:
 			if err := s.claim(ctx, run, index[id]); err != nil {
-				return nil, s.undoStart(ctx, run, wf, err)
+				return nil, nil, nil, s.undoStart(ctx, run, wf, err)
 			}
 			result.Claimed = append(result.Claimed, id)
 		case index[id].Status != "closed":
@@ -128,9 +185,10 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 		err = s.runs.Put(run)
 	}
 	if err != nil {
-		return nil, s.undoStart(ctx, run, wf, err)
+		return nil, nil, nil, s.undoStart(ctx, run, wf, err)
 	}
 
+	started = true
 	result.Run = run.Info()
 	result.Warnings = append(result.Warnings, baseWarnings(wf)...)
 	for _, w := range view.Graph.Warnings {
@@ -139,7 +197,7 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 			result.Warnings = append(result.Warnings, w)
 		}
 	}
-	return result, nil
+	return result, run, wf, nil
 }
 
 func scopeIDs(graph *beads.Graph) []string {

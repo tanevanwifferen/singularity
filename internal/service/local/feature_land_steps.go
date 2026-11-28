@@ -5,14 +5,11 @@ package local
 // something, so that a restart can tell what happened.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log"
 	"maps"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -71,10 +68,12 @@ func (s *localFeatureService) landSteps(ctx context.Context, id string, cfg proj
 		do    func() error
 	}{
 		{featurerun.LandPhaseUpdate, func() error { return s.landUpdate(ctx, id, &warnings) }},
+		{featurerun.LandPhaseHooks, func() error { return s.landHooks(ctx, id, cfg) }},
 		{featurerun.LandPhaseCheck, func() error { return s.landCheck(ctx, id, cfg, opts, &warnings) }},
 		{featurerun.LandPhaseMerge, func() error { return s.landMerge(ctx, id) }},
+		{featurerun.LandPhasePush, func() error { return s.landPush(ctx, id, cfg) }},
 		{featurerun.LandPhaseClose, func() error { return s.landClose(ctx, id, &warnings) }},
-		{featurerun.LandPhaseCleanup, func() error { return s.landCleanup(ctx, id) }},
+		{featurerun.LandPhaseCleanup, func() error { return s.landCleanup(ctx, id, &warnings) }},
 	}
 	run, _ := s.runs.Get(id)
 	started := false
@@ -89,8 +88,10 @@ func (s *localFeatureService) landSteps(ctx context.Context, id string, cfg proj
 		}
 		if err != nil {
 			// The record says how far it got; a new land goes on from there
-			// or starts again.
-			stopErr := s.stopLand(id, featurerun.LandMergeFailed, err.Error())
+			// or starts again. The outcome names the step that failed.
+			run, _ := s.runs.Get(id)
+			outcome, reason := stepFailure(run, step.phase, err)
+			stopErr := s.stopLand(id, outcome, reason)
 			if !errors.Is(stopErr, errLandStopped) {
 				return nil, errors.Join(err, stopErr)
 			}
@@ -111,6 +112,30 @@ func (s *localFeatureService) landSteps(ctx context.Context, id string, cfg proj
 	out := landResultOf(run, false)
 	out.Warnings = append(out.Warnings, warnings...)
 	return out, nil
+}
+
+// stepFailure is the outcome and reason of a land whose step phase failed
+// with err, an error that is not a finding of the step (git or bd could
+// not be run, a record could not be saved). After the merge, everything is
+// merged, so the outcome must not say merge_failed: it names the step, and
+// a new land goes on with it.
+func stepFailure(run *featurerun.Run, phase string, err error) (featurerun.LandOutcome, string) {
+	reason := fmt.Sprintf("the %s step failed: %v", phase, err)
+	switch phase {
+	case featurerun.LandPhaseHooks:
+		return featurerun.LandHookFailed, reason + "; nothing was merged" + mergedBefore(run)
+	case featurerun.LandPhaseCheck:
+		return featurerun.LandCheckFailed, reason + "; nothing was merged" + mergedBefore(run)
+	case featurerun.LandPhasePush:
+		return featurerun.LandPushFailed, reason + ". Everything is merged; land again to push the rest and close"
+	case featurerun.LandPhaseClose, featurerun.LandPhaseCleanup:
+		return featurerun.LandCloseFailed, reason + ". Everything is merged; land again to finish the close " +
+			"and the cleanup"
+	}
+	if run != nil && run.Land != nil && run.Land.AnyMerged() {
+		return featurerun.LandPartial, reason + ". Some repos are merged already; land again to merge the rest"
+	}
+	return featurerun.LandMergeFailed, reason + "; nothing was merged"
 }
 
 // inspectRepo says what the update step would do in one repo: nothing to
@@ -137,7 +162,7 @@ func inspectRepo(ctx context.Context, run *featurerun.Run, name string) (*featur
 	if err != nil {
 		return nil, warning, fmt.Errorf("%s: the run's branch %s: %w", name, run.Branch, err)
 	}
-	out.DefaultAtUpdate = def
+	out.DefaultAtUpdate, out.FeatureAtUpdate = def, feature
 	if has, err := git.IsAncestor(ctx, repo.Path, feature, def); err != nil {
 		return nil, warning, err
 	} else if has {
@@ -237,18 +262,18 @@ func (s *localFeatureService) landUpdate(ctx context.Context, id string, warning
 }
 
 // landCheck is step 5: the project's check command, once, in the workflow
-// dir, on the updated branch. It is read from projects.json now (plan
-// section 5.2).
+// dir, on the updated branch, with the run's runtime environment. It is
+// read from projects.json now (plan section 5.2).
 func (s *localFeatureService) landCheck(ctx context.Context, id string, cfg project.FeatureRunsConfig,
 	opts service.FeatureLandOptions, warnings *[]string) error {
 	check, more := plannedCheck(cfg, opts, nil)
 	*warnings = append(*warnings, more...)
-	if err := s.recordChecked(id); err != nil {
-		return err
-	}
 	if check != nil && !check.Skipped {
 		run, _ := s.runs.Get(id)
-		runCheck(ctx, run.WorkflowDir, check, time.Duration(cfg.CheckTimeout())*time.Second)
+		release := s.exclusive(run.Project, cfg.Runtime.HasExclusive(project.StepCheck))
+		res := runShell(ctx, run.WorkflowDir, check.Command, run.Env(), time.Duration(cfg.CheckTimeout())*time.Second)
+		release()
+		check.Exit, check.TimedOut, check.DurationSecs, check.Output = res.Exit, res.TimedOut, res.DurationSecs, res.Output
 	}
 	if err := s.saveLand(id, func(run *featurerun.Run) { run.Land.Check = check }); err != nil {
 		return err
@@ -267,8 +292,8 @@ func (s *localFeatureService) landCheck(ctx context.Context, id string, cfg proj
 }
 
 // recordChecked records, for each repo that lands and is not merged, the
-// tip of the run's branch that the check runs on (also with no check): the
-// merge lands that commit or nothing.
+// tip of the run's branch that the hooks and the check run on (also with
+// none): the merge lands that commit or nothing.
 func (s *localFeatureService) recordChecked(id string) error {
 	run, _ := s.runs.Get(id)
 	tips := map[string]string{}
@@ -287,39 +312,6 @@ func (s *localFeatureService) recordChecked(id string) error {
 			run.Land.Repos[name].Checked = tip
 		}
 	})
-}
-
-// runCheck runs the check command with sh in dir and fills in the result.
-func runCheck(ctx context.Context, dir string, check *featurerun.LandCheck, timeout time.Duration) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", check.Command)
-	cmd.Dir = dir
-	cmd.Env = os.Environ()
-	// A child that keeps the output open after a kill must not hold the land.
-	cmd.WaitDelay = 5 * time.Second
-	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	inGroup(cmd)
-	started := time.Now()
-	err := cmd.Run()
-	check.DurationSecs = time.Since(started).Round(10 * time.Millisecond).Seconds()
-	check.TimedOut = ctx.Err() == context.DeadlineExceeded
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return
-	case errors.As(err, &exit):
-		check.Exit = exit.ExitCode()
-	default:
-		check.Exit = -1
-		output.WriteString("\n" + err.Error())
-	}
-	lines := strings.Split(strings.TrimRight(output.String(), "\n"), "\n")
-	if len(lines) > checkTail {
-		lines = lines[len(lines)-checkTail:]
-	}
-	check.Output = strings.Join(lines, "\n")
 }
 
 // landMerge is step 6: merge each repo into its default branch, with a
