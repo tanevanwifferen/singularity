@@ -82,6 +82,10 @@ version changes:
   --bead`; never rely on cwd, never `cd` to run a beads command, and never run
   raw `bd` yourself (it is for spawned agents in their own worktree) — one
   orchestrator drives many projects, and its cwd says nothing about which one.
+- Build a feature from beads as one feature run: `beads graph` first, then
+  `feature start`, one `feature flow` at a time (you choose the split), and
+  `feature land`. Never hand-fix, never guess a decision, never touch a bead
+  outside the graph.
 
 ## Step 3 — if the primer is wrong
 

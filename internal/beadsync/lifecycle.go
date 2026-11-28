@@ -11,7 +11,9 @@
 //     that did not succeed): the bead stays in_progress and gets a comment
 //     naming the flow and how it ended;
 //   - a queued task done: closed with the commit hash; failed, cancelled or
-//     skipped: a comment.
+//     skipped: a comment;
+//   - the end of a flow of a feature run: nothing is closed; the feature
+//     service marks its beads (run.go).
 //
 // It is a level-triggered sweep, not an event handler. Each outcome has a
 // signature, and the one last reported is stored on the flow or task, so
@@ -80,6 +82,8 @@ type Lifecycle struct {
 	flows FlowSource
 	tasks TaskSource
 	beads Beads
+	// runs writes the ends of feature run flows; may be nil.
+	runs RunSettler
 
 	// commits describes the commit of a piece of work in its directory.
 	commits func(ctx context.Context, dir string, span WorkSpan) (string, error)
@@ -161,6 +165,8 @@ type outcome struct {
 	text  string
 	// held is recorded instead of sig when a bead that should close cannot.
 	held string
+	// settle, when set, writes the whole outcome: that of a run flow.
+	settle func(ctx context.Context) error
 	// commit names the commit of the work. It runs git, so it is only
 	// called when the bead is about to be closed.
 	commit func(ctx context.Context) (string, error)
@@ -178,6 +184,10 @@ func (l *Lifecycle) Sweep(ctx context.Context) {
 		for _, f := range flows {
 			if ctx.Err() != nil {
 				return
+			}
+			if f.RunID != "" {
+				l.reportRun(ctx, f)
+				continue
 			}
 			if o, ok := l.flowOutcome(f); ok {
 				l.report(ctx, o, f.BeadSynced)
@@ -312,6 +322,9 @@ func (l *Lifecycle) report(ctx context.Context, o outcome, synced string) {
 	}
 	sig, err := l.apply(ctx, o)
 	switch {
+	case errors.Is(err, ErrRunEndMoved):
+		delete(l.retries, key)
+		return
 	case errors.Is(err, beads.ErrIssueNotFound):
 		log.Printf("beads: %s %s: bead %s no longer exists; nothing to report", o.kind, o.id, o.beadID)
 		sig = o.sig
@@ -340,6 +353,9 @@ func (l *Lifecycle) report(ctx context.Context, o outcome, synced string) {
 // apply writes one outcome to its bead and returns the signature to record
 // for what it did.
 func (l *Lifecycle) apply(ctx context.Context, o outcome) (string, error) {
+	if o.settle != nil {
+		return o.sig, o.settle(ctx)
+	}
 	if !o.close {
 		return o.sig, l.beads.CommentAsDaemon(ctx, o.beadsDir, o.beadID, o.text)
 	}

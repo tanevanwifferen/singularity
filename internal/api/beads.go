@@ -17,6 +17,9 @@ type (
 	BeadsCreateSpec   = service.BeadsCreateSpec
 	BeadsUpdateSpec   = service.BeadsUpdateSpec
 	BeadsInitResult   = service.BeadsInitResult
+	BeadsGraph        = service.BeadsGraph
+	BeadsGraphBead    = service.BeadsGraphBead
+	BeadsGraphOptions = service.BeadsGraphOptions
 	// BeadsTarget is {project, repo}; every beads request embeds it.
 	BeadsTarget = service.BeadsTarget
 )
@@ -36,6 +39,13 @@ type BeadsListRequest struct {
 type BeadsIssueRequest struct {
 	BeadsTarget
 	ID string `json:"id"`
+}
+
+// BeadsGraphRequest is the body for POST /api/beads/graph.
+type BeadsGraphRequest struct {
+	BeadsTarget
+	ID      string            `json:"id"`
+	Options BeadsGraphOptions `json:"options"`
 }
 
 // BeadsCreateRequest is the body for POST /api/beads/create.

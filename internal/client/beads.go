@@ -82,6 +82,15 @@ func (c *Client) BeadsShow(ctx context.Context, req api.BeadsIssueRequest) (*api
 	return c.beadsResult(ctx, "/api/beads/show", req)
 }
 
+// BeadsGraph calls Beads.Graph.
+func (c *Client) BeadsGraph(ctx context.Context, req api.BeadsGraphRequest) (*api.BeadsGraph, error) {
+	var res api.BeadsGraph
+	if err := c.post(ctx, "/api/beads/graph", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // BeadsCreate calls Beads.Create.
 func (c *Client) BeadsCreate(ctx context.Context, req api.BeadsCreateRequest) (*api.BeadsResult, error) {
 	return c.beadsResult(ctx, "/api/beads/create", req)

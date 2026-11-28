@@ -12,9 +12,11 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/config"
 	"gitlab.com/tanevanwifferen1/singularity/internal/engine"
+	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
 	"gitlab.com/tanevanwifferen1/singularity/internal/git"
 	"gitlab.com/tanevanwifferen1/singularity/internal/project"
@@ -32,12 +34,21 @@ import (
 // manager's lifecycle — starting the scheduler and stopping it on shutdown —
 // because those are process concerns, not service ones. flowMgr may be nil on
 // the same terms, and for the same reason: a daemon without one still serves
-// everything else, with FlowService answering ErrUnavailable.
-func New(eng *engine.Engine, projectLoader *project.Loader, jiraCfg config.JiraConfig, taskQueue *queue.Manager, flowMgr *flow.Manager) *service.Services {
+// everything else, with FlowService answering ErrUnavailable. Feature runs
+// are kept in memory unless WithFeatureRuns says otherwise.
+func New(eng *engine.Engine, projectLoader *project.Loader, jiraCfg config.JiraConfig, taskQueue *queue.Manager,
+	flowMgr *flow.Manager, opts ...Option) *service.Services {
+	o := options{runs: featurerun.NewRegistry(nil)}
+	for _, opt := range opts {
+		opt(&o)
+	}
 	agentSvc := &localAgentService{eng: eng}
 	projSvc := newProjectService(projectLoader, agentSvc)
 	beadsSvc := newBeadsService(projSvc)
 	projSvc.beads = beadsSvc
+	beadsSvc.runs = o.runs
+	featureSvc := &localFeatureService{runs: o.runs, beads: beadsSvc, proj: projSvc, flows: flowMgr,
+		queue: taskQueue, now: time.Now}
 	return &service.Services{
 		Repo:     &localRepoService{},
 		Branch:   &localBranchService{},
@@ -53,11 +64,24 @@ func New(eng *engine.Engine, projectLoader *project.Loader, jiraCfg config.JiraC
 		Project:  projSvc,
 		Agent:    agentSvc,
 		Question: &localQuestionService{eng: eng},
-		Queue:    &localQueueService{mgr: taskQueue, beads: beadsSvc},
-		Flow:     &localFlowService{mgr: flowMgr, eng: eng, beads: beadsSvc, queue: taskQueue},
-		Jira:     newJiraService(eng, jiraCfg),
-		Beads:    beadsSvc,
+		Queue:    &localQueueService{mgr: taskQueue, beads: beadsSvc, runs: o.runs, feature: featureSvc},
+		Flow: &localFlowService{mgr: flowMgr, eng: eng, beads: beadsSvc, queue: taskQueue, runs: o.runs,
+			feature: featureSvc},
+		Jira:    newJiraService(eng, jiraCfg),
+		Beads:   beadsSvc,
+		Feature: featureSvc,
 	}
+}
+
+type options struct{ runs *featurerun.Registry }
+
+// Option adjusts what New builds.
+type Option func(*options)
+
+// WithFeatureRuns is the daemon's registry of feature runs. A nil registry
+// makes the feature verbs answer ErrUnavailable.
+func WithFeatureRuns(runs *featurerun.Registry) Option {
+	return func(o *options) { o.runs = runs }
 }
 
 // checkCtx returns service.ErrCanceled if ctx is already canceled.
@@ -95,6 +119,10 @@ func mapErr(err error) error {
 	// A workflow branch that already exists is a state conflict, not a bad request.
 	var branchExists *project.BranchExistsError
 	if errors.As(err, &branchExists) {
+		return service.ErrConflict
+	}
+	var noBase *project.NoLocalBaseError
+	if errors.As(err, &noBase) {
 		return service.ErrConflict
 	}
 	msg := strings.ToLower(err.Error())

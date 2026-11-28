@@ -67,3 +67,11 @@ func SpanningAgentParagraph(projectHandle string, beadsDirs []string) string {
 		"`BEADS_DIR=<its directory>`. " +
 		paragraphHandsOff
 }
+
+// RunParagraph follows the beads paragraph for an agent of a flow of the
+// feature run id.
+func RunParagraph(id string) string {
+	return fmt.Sprintf("You work in feature run %s. File follow-up work with `bd create --deps "+
+		"discovered-from:<bead>`. Do not close, reopen or reassign the beads of the feature: they stay "+
+		"in_progress until the feature lands.", id)
+}

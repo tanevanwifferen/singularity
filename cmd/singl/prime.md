@@ -406,7 +406,8 @@ whether or not you are waiting:
 | should close, but bd refuses (a blocker or open child added during the work, another actor took it) | stays `in_progress`; a comment gives bd's reason, the commit and the `beads close --force` command. Not retried by itself |
 
 A `flow continue` or `queue retry` is reported again when it ends again, so a
-later success closes the bead. `flow show|list` and `queue show|list` carry
+later success closes the bead (a flow of a feature run closes nothing, and
+limits `queue retry`: step 2d). `flow show|list` and `queue show|list` carry
 the bead id (`bead_id` in JSON). Agents that flows and queued tasks spawn in a
 `ready` repo are told so at the end of their prompt (the project, the beads
 directory, `bd prime`, and to file follow-ups with `bd create` instead of
@@ -424,6 +425,7 @@ singl --json beads status  --project proj-x                  # state, bd/bv vers
 singl --json beads list    --project proj-x [--status open] [--priority 1] [--label a,b] [--assignee u] [--limit 0]
 singl --json beads ready   --project proj-x
 singl --json beads show    --project proj-x --id x-a1b       # with dependencies and comments
+singl --json beads graph   --project proj-x --id x-e1        # a bead and everything it needs, in layers [--all-states] [--depth N]
 singl --json beads create  --project proj-x --title T [--description D] [--type bug] [--priority 1] [--labels a,b] [--deps id,type:id]
 singl --json beads update  --project proj-x --id x-a1b [--status S] [--priority P] [--assignee A] [--title T] [--description D]
 singl --json beads close   --project proj-x --id x-a1b --reason R [--force]
@@ -431,6 +433,45 @@ singl --json beads comment --project proj-x --id x-a1b --body B
 singl --json beads dep add    --project proj-x --id x-a1b --on x-c2d [--type blocks]
 singl --json beads dep remove --project proj-x --id x-a1b --on x-c2d
 ```
+
+**Read the graph before you split a feature.** `beads graph` is read-only. Its
+scope is the target plus every bead the target needs, directly or
+transitively: `blocks` / `conditional-blocks` / `waits-for` dependencies, and
+the children of a parent (a child target does not pull in its parent). Layer 0
+waits for nothing unfinished, layer N for something in layer N−1. Each bead has
+a `state`: `ready`, `waiting`, `needs_decision` (an open `decision` bead: ask
+the owner, never decide or implement it), `blocked_by_run` (`held_by.run` holds
+it, or with `held_by.bead` a bead it needs), `held` (`in_progress` for
+`held_by.actor`; `singularity` there means a flow or task is on it, or one
+ended without closing it) or `closed` (hidden without `--all-states`; `counts`
+covers the whole scope). Read `overlaps` and `warnings` too: a `ready` bead
+with `parent_blocked`, `status_not_open`, `waits_for_gate`, `deferred_until`,
+`gate_open` or `not_work` is not work to start as it is (`bd ready` does not
+offer it, or it is a gate or another bd record such as a `message` or
+`molecule`, and no work). A `depth_limit` warning means `--depth` hid beads. A
+dependency cycle exits `1` and names the cycle. `run` names the live feature
+run that has this target, or is `null`; the states stay those of bd.
+
+On `waits-for` the graph is stricter than bd. For the graph, X that
+`waits-for` Y needs Y itself closed (and with it Y's children). bd waits only
+for Y's children: all of them, or one with the `any-children` gate, and not at
+all when Y has none. So `bd ready` may offer a bead that the graph calls
+`waiting`, and a cycle through `waits-for` that the graph refuses need not be a
+deadlock in bd. Keep the graph's order; if the cycle is wrong, report it to the
+owner or fix the edge. `feature flow` starts a bead only when both readings
+allow it.
+
+For a whole feature, use a feature run (step 2d). Without one, you can use
+the graph with plain `flow start --bead`: take the lowest
+layer's `ready` beads, run one flow per bead on your workflow's worktree, one
+at a time, and run `beads graph` again after each. A bead closes only after its
+flow's commit step, which `flow wait` does not wait for, so wait for the commit
+task and see the bead `closed` before you start a dependent. Check that
+yourself: `flow start --bead` refuses a bead only while it is closed, while its
+own `blocks` / `conditional-blocks` dependency is open, or when another actor
+holds it. It does not look at `waits-for`, children, parents or `defer_until`.
+The bead of a bare epic has no work of its own: close it yourself once all it
+needs is closed.
 
 Every answer says what it resolved: JSON carries `project` (handle, empty for
 a repo outside any project), `beads_dir` (absolute) and `resolved_from`
@@ -454,6 +495,357 @@ the user's consent. `init` runs `bd init --non-interactive` in the main
 repository root, and bd also writes `AGENTS.md`, `CLAUDE.md`, agent config
 directories and git hooks. `install` runs on the host `singl` runs on, and a
 command that may prompt is refused without a terminal.
+
+**2d — a feature, as one run.** To build a feature from beads, take one
+target bead (usually an epic). Its feature run holds everything below it, on
+one branch, and lands once.
+
+1. **Read the graph first.** `singl --json beads graph --project P --id T`.
+   Check `overlaps` (beads another run holds), `needs_decision` and
+   `warnings`. Overlaps: work around them, or ask the owner to make the shared
+   bead its own small feature and land it first. Open decisions: ask the owner
+   **now**, before you start. Do not decide for them.
+2. **Start the run.** `singl --json feature start --project P --target T`.
+3. **Split the graph into flows.** You decide this, not the daemon.
+   - Group small beads that touch the same files or the same concept, and
+     whose acceptance criteria one reviewer can check in one pass (about 2-4
+     beads, under ~400 changed lines together).
+   - Give a bead its **own flow** when it is big, risky, or hard to review:
+     database migrations, dependency or lockfile upgrades, security or
+     permission logic, public API changes, wide refactors.
+   - Never group beads from different layers unless the later bead needs only
+     the earlier bead, and both are small.
+   - Never group a migration with the code that uses it.
+4. **Order.** Lower layers first. Within a layer, the riskiest first (fail
+   early), then the ones that unblock the most beads.
+5. **Run one flow at a time.** `singl --json feature flow --run R --beads a,b`
+   then `singl --json feature wait --run R --timeout 7200` (not `flow wait`).
+   Exit `0`: read `feature status`, choose the next flow. A bead back at
+   `ready` (`not_attempted`) goes into the next flow. On `waiting_human`,
+   answer only from the beads, the house rules and the closed decisions;
+   anything else goes to the owner. Then wait again.
+6. **A rejected or errored flow:** read `flow show`. Then use `flow continue
+   --id F [--rounds N]` when the findings converge. Never start a new flow for
+   the same beads, never fix by hand, never commit. If the goal itself was
+   wrong (a bead's text is wrong), fix the bead text with `beads update`, then
+   `flow cancel`, then a new `feature flow`. When only the commit step failed,
+   retry it (`queue retry`; the reason names the task) **before any other flow
+   of the run starts or goes on**: after that the retry is refused. If the
+   retry does not help, give those beads the **next** flow, so that its commit
+   step commits their work and marks them. If another flow commits that work
+   first, a later flow for those beads makes no new commit and they stay
+   `failed`: report that to the owner. A failed flow leaves its changes
+   uncommitted in the tree, and the commit step of the **next** flow commits
+   whatever is there. So continue a failed flow before you start another one
+   when you can; `feature flow` answers a warning when the tree is dirty, and
+   one when it makes a retry impossible. Its agents are told not to remove
+   another bead's uncommitted work without asking; answer such a question only
+   from the beads and the run's records, else ask the owner.
+7. **Review findings.** For each finding of an accepted flow (minor ones
+   included), decide:
+   - It must be fixed before the feature ships → `beads create … --deps
+     discovered-from:<bead>` and `beads dep add --id <target> --on <new>`.
+     The new bead joins the graph at the next sweep. While it blocks an epic
+     target, bd holds every child of that epic, so `feature flow` refuses
+     them: put the new bead in the next flow (it may share that flow with a
+     child).
+   - Otherwise → `beads create … --deps discovered-from:<bead>`, outside the
+     graph.
+8. **Land** when `feature status` says `ready_to_land`. First run
+   `feature land --run R --dry-run`, then `feature land --run R` (or, when
+   the project sets `land.auto` or the run was started with `--auto-land`,
+   the daemon lands it by itself within 30 s; read `feature status` for the
+   outcome). On `conflict` or `hook_failed` (a pre-land hook found a
+   problem, such as a migration number that is not above the highest on
+   the default branch): run `feature flow --run R --update` (its goal quotes
+   the last real land's conflicts or hooks' output; a dry run records
+   nothing, so after a dry run the agent finds the conflicts by its merge),
+   `feature wait`, then land again. A
+   hook only detects; never fix its finding by hand (a hook that changed
+   files lists them in `changed`: the update flow decides what to keep). A
+   hook that committed lists that in `moved`, and the land refuses while
+   the branch has those commits: report them to the owner, and start **no
+   update flow (and no other flow) before the owner has taken them off**
+   (`feature land --run R --dry-run` names them and the `git reset --keep`
+   to use); a flow commits on top of them, and the reset would then take
+   its work off too. Then the update flow and the land as above. On `merge_failed`:
+   nothing was merged; read `reason` (for example git refused to overwrite
+   an untracked or ignored file in the checkout of the default branch); that
+   is the owner's checkout, so report it to the owner, then land again when
+   it is fixed. On `push_failed`: everything is merged locally, the push to
+   origin was refused (origin has commits the merge lacks, or there is no
+   origin); nothing is forced; report it to the owner, and land again after
+   the fix, which pushes and closes. On `check_failed`: run an update flow (its goal has the check's
+   output), or, when the failure is a bead's own fault, file a bead for it
+   (as in step 7, a blocker of the target) and give it a flow; then land
+   again. A done bead takes no new flow. On `branch_moved`: someone
+   committed on the run's branch during the land; look at that commit
+   (`git log`) before you land again, which checks and merges it. On
+   `default_moved`, `partial`,
+   `close_failed` or `interrupted`: land again (a land goes on from what is
+   merged). After `partial`, the run takes no bead flow and no abandon; when
+   the next land stops with `conflict` or `check_failed` in a repo that is
+   not merged, the update flow fixes it as above (its goal tells the agent to
+   leave the merged repos alone). A land refuses a commit made in a merged
+   repo after its merge: report that to the owner. When everything is
+   merged and only the close and cleanup are left, a land (and its dry run)
+   also refuses a dirty worktree, as the cleanup removes it: report that to
+   the owner (`--keep-workflow` closes the beads and keeps the workflow). On `refused`: read `reason` (a live flow, a dirty worktree, a
+   bead not done, the main checkout with uncommitted changes) and fix that
+   first, or ask the owner when it is their checkout.
+9. **Stopped** (a bead failed and nothing else can run): report to the owner
+   the failed bead, its flow, the last findings and the branch. Do not abandon
+   on your own.
+
+Never: run two flows in one run at the same time; `flow start` or `queue add`
+in a run's worktree; work on a bead outside the graph in a run; implement a
+`needs_decision` bead or guess a decision; close, reopen or reassign a run's
+beads with `beads close/update`; resolve merge conflicts yourself; push or
+deploy (a land pushes only when the project sets `land.push`);
+`feature abandon` without the owner's approval.
+
+```
+singl --json feature start   --project proj-x --target x-e1 [--branch B] [--base-dir D] [--rules-file F] [--no-overlap] \
+  [--auto-land]
+# → {"project":..,"beads_dir":..,"resolved_from":"flag","run":{"id":"fr1","state":"active","branch":..,
+#     "workflow_dir":..,"slot":0,"runtime":{"env":{"API_PORT":"18100"},"setup_run":{"exit":0,..}},
+#     "base":{"api":{"ref":"main","commit":..}}},
+#    "claimed":[..],"not_claimed":[{"bead":"x-d1","why":"decision"}],"warnings":[]}
+singl --json feature flow    --run fr1 --beads x-e1.1,x-e1.2 [--prompt "extra"] [--workdir <dir in the workflow>] \
+  [--review-prompt T] [--max-rounds 3] [--effort E] [--timeout 1800]      # and every other `flow start` flag
+# → the flow record, as for `flow start`, with "run_id", "bead_ids", "project" and "warnings"
+singl --json feature wait    --run fr1 [--timeout SECS] [--interval 5]
+# → {"outcome":"idle","run":{..,"state":"active"},"flow":{..},"waiting":[],"next":{"ready":[..],..},"timed_out":false}
+singl --json feature flow    --run fr1 --update [--prompt "extra"]      # an update flow: no beads
+singl --json feature status  --run fr1
+singl --json feature list    [--project proj-x] [--state active,ready_to_land]
+singl --json feature land    --run fr1 [--dry-run] [--keep-workflow] [--no-check] [--no-wait]
+# → {"project":..,"beads_dir":..,"resolved_from":"flag","run":"fr1","state":"landed","dry_run":false,
+#    "outcome":"landed","merge_style":"merge",
+#    "repos":{"api":{"base_ref":"main","update":"merged","update_commit":..,"default_at_update":..,
+#             "hooks":[{"name":"migration-order","kind":"ordered_prefix","exit":0}],
+#             "merge":{"style":"merge","commit":..,"default_before":..,"feature":..,"merged":true},
+#             "pushed":false},
+#             "web":{"base_ref":"main","update":"no_commits"}},
+#    "check":{"command":"make check","exit":0,"duration_secs":212},
+#    "close_order":["x-e1.1","x-e1.2","x-e1"],"closed":[..],"workflow_removed":true,"warnings":[]}
+singl --json feature abandon --run fr1 [--remove-workflow]
+```
+
+- `start` creates the workflow itself (do not run `workflows create` first). It
+  cuts the branch from the **local** default branch of every repo, not from
+  origin (a warning says when local is behind); the default name is
+  `feat/<target>-<title>` (or the project's `feature_runs.branch_template`,
+  with `{target}` and `{slug}`). It claims every `open` bead of the scope that nobody
+  holds: `in_progress`, assignee `singularity`, metadata `singl.run`,
+  `singl.branch`, `singl.state=queued`. `not_claimed` gives the reason for the
+  rest (a decision, held by a run or actor, a status that is not `open`, a bd
+  record that is no work). Closed beads are in neither list. `CONFLICT`: the
+  target is closed, held, not claimable or has a run already; the branch
+  exists; a dependency cycle; with `--no-overlap`, a bead of the graph that
+  another run holds; no free runtime slot (the error names the runs that
+  hold them). With the project's `runtime` block the run takes the lowest
+  free slot (`run.slot`) and its env (`run.runtime.env`), and
+  `runtime.setup` runs once in the workflow dir; a setup that fails fails
+  the start (its output is in the error), and the teardown runs. `start`
+  waits for the setup however long it takes (up to `check_timeout_secs`);
+  an interrupt stops only the wait, and the daemon finishes the start, so
+  look with `feature list` before you start again. While the setup runs,
+  `flow`, `land` and `abandon` of the run are refused. A stop of the daemon
+  kills every setup, teardown, hook and check that runs (none runs on
+  without a daemon; after a SIGKILL of the daemon they can). A setup that a
+  stop cut off is not run again: the run then refuses `flow` and `land`
+  with that reason; abandon it and start again. A teardown that a stop cut
+  off runs again in the next daemon, its slot stays held until it has
+  ended, and the workflow (where it runs) is kept for it: a land stays
+  `landing` at its cleanup, and the next daemon finishes it (the teardown,
+  then `workflows remove`); `abandon --remove-workflow` keeps the workflow
+  and says so (remove it once `feature status` shows the teardown ended);
+  a failed start whose teardown was cut keeps the run, and the error says
+  to end it with `feature abandon --run <id> --remove-workflow`. A failed
+  start leaves nothing behind otherwise. If its undo fails
+  too, the error names the run that is kept; `abandon` it.
+- `flow` is one adversarial review flow for several beads. The daemon builds
+  the goal: each bead (with the owner's answer on each closed decision it
+  needs), what is on the branch already, the beads left for later, the house
+  rules (the project's `feature_runs.house_rules`, then its
+  `house_rules_file` as the main checkout has it, then the run's
+  `--rules-file`; a later one wins) and your `--prompt`. Every bead must be `ready`
+  or `failed`, or need only beads that are done or in `--beads`. **Ready here
+  means ready by the graph's rule and by bd's:** a `waits-for` that only one
+  of them accepts, a blocked or deferred parent, and the other hold warnings
+  of `beads graph` refuse the bead, and the message says that the two readings
+  disagree. `CONFLICT` also for: another flow of the run that is live (its
+  commit step included) or whose end is not written yet; a bead that is
+  `closed`, `needs_decision`, `blocked_by_run`, `held`, `in_flow`,
+  `done_on_branch` or not held by the run; the epic target, which has no flow
+  of its own; a run that is not `active`, `stopped` or `land_failed`; a
+  dependency cycle. `--workdir` outside the workflow is `BAD_REQUEST`. There
+  is no `--bead` or `--jira`.
+- The reviewer of such a flow judges each bead (`verdict.beads` in `flow
+  show`): `met`, `not_met` or `not_attempted`. An accept with a `not_met` or a
+  missing bead, or with every bead `not_attempted`, is a **reject**, and the
+  flow goes on as after any reject. After an accept and its commit step, each
+  `met` bead is `done_on_branch`: it stays `in_progress` in bd with the label
+  `singl:on-branch`, metadata `singl.state=done_on_branch` and `singl.commits`
+  (`repo@hash`), and a comment. It counts as done for the rest of the run and
+  closes only when the feature lands. A `not_attempted` bead is `ready` again.
+  A flow that ends otherwise, whose commit step fails, or that made **no new
+  commit** leaves its beads `failed`, each with a comment.
+- `flow continue` (and `flow retry-step`) work on a run's flow while the run
+  has no other flow at work and the flow's beads are still its own; the beads
+  go from `failed` back to `in_flow`. A bead that a later flow took, or one
+  that is done on the branch, refuses it. `flow remove` waits until the end is
+  written. When another flow has worked since this one did, only commits made
+  **after** the continue count as its own: if its work is on the branch
+  already and the new rounds add nothing, the beads are `failed` (no new
+  commit).
+- `flow --update` is an update flow: no beads. Its agent merges each local
+  default branch into the run's branch without committing, resolves the
+  conflicts by the project's `feature_runs.merge_rules` (generated files:
+  run the generator), and makes the land's check pass; the reviewer reviews
+  that, and the commit step commits the merge. The goal quotes the last
+  land's failure (conflicting files, the end of the check's output). It is
+  allowed while the run is `active`, `waiting`, `stopped`, `ready_to_land` or
+  `land_failed`, and like any flow it ends `idle` or `flow_failed` in
+  `feature wait` (no new commit is `flow_failed`). `--update` and `--beads`
+  do not go together.
+- `land` lands the run into the **local** default branch of each repo, and
+  pushes only when the project sets `land.push`. One land per project runs at a time: another waits for it,
+  or with `--no-wait` is `CONFLICT`. It refuses (`outcome: refused`, exit
+  `1`) a run that is not `ready_to_land` or `land_failed`, a live or
+  unsettled flow, a live agent in the workflow, uncommitted changes in a
+  worktree of the run, a bead of the scope that is not done, an open
+  decision, and a main checkout that has the default branch checked out
+  with uncommitted changes to tracked files. Then: **update** (merge each
+  default branch into the run's branch; a conflict in any repo changes
+  nothing anywhere: `conflict`), **hooks** (`feature_runs.land.hooks`, in
+  each repo that lands, in its worktree: `run` is a command, `builtin:
+  "ordered_prefix"` with `dirs` refuses a new entry in such a directory whose
+  number is not above every number there on the default branch, or that
+  shares its number with another new one; every hook runs, a failure is
+  `hook_failed` with each hook's output in `repos.<repo>.hooks`, nothing is
+  merged; a hook must never change files: one that changes a worktree
+  fails, also with exit 0, with the changed paths in `changed`, and the
+  changes stay there uncommitted, so a new land refuses until an update
+  flow commits them or they are removed; one that moves HEAD in a worktree
+  (a commit, a reset, a checkout) fails too, with `moved` in its result, and
+  a new land refuses while the run's branch has a commit that a hook made:
+  nobody reviewed it; take it off as the reason says, and report it to the
+  owner), **check** (`feature_runs.check`,
+  once, in the workflow dir, with the run's env, bounded by
+  `check_timeout_secs`, default 1800; a non-zero exit is `check_failed`
+  with the last 100 lines, at most 16 KiB; the update merge stays on the branch), **merge** (`feature_runs.land.merge_style`: `merge`, a
+  `--no-ff` merge commit, the default; `squash`; `ff`), **push** (only with
+  `land.push`: the merge commit to `origin`, never forced; refused:
+  `push_failed`, everything stays merged and a new land pushes and closes),
+  **close** (the beads
+  that are done, in dependency order, the target last: closed as
+  `singularity` with the reason `landed in api main at <sha>, web main at
+  <sha> (feature run fr1; bead commits api@...)`, `singl.state=landed`, the
+  label removed) and
+  **cleanup** (`runtime.teardown`, once, then `workflows remove`; not with
+  `--keep-workflow`, which still runs the teardown). A repo with
+  no commits on the branch is skipped (`update: no_commits`). The default
+  branch moves only if it is still where the update saw it (else
+  `default_moved`, nothing merged; `partial` when other repos are merged
+  already), and the merge takes the branch at the commit the check ran on
+  (a commit made on it during the land: `branch_moved`, nothing merged).
+  Where the default branch is checked out, that checkout moves with it as a
+  fast-forward: index and files, never over an untracked or ignored file
+  (git refuses, `merge_failed`, nothing moved); where it is not, only the ref
+  moves. The style is the one the project had when the run started.
+  `--no-check` needs `feature_runs.land.allow_skip_check`. `--dry-run`
+  fetches, computes each merge with `git merge-tree`, and says the outcome
+  (`would_land` or `conflict`), the hooks and the check (`planned: true`), the
+  style and the close order; it runs no hook or check and changes nothing
+  else. Exit `0` only for `landed` and `would_land`. After
+  `partial`, `close_failed` or `interrupted` (the daemon stopped in the
+  middle; a stop after everything is merged is finished by the daemon
+  itself), land again: what is merged stays merged, and the run takes no
+  bead flow and no abandon while part of it is merged; an update flow
+  (`feature flow --update`) fixes a conflict or failed check in the repos
+  left, and changes nothing in the merged ones (a land refuses a commit on
+  the branch of a merged repo after its merge). When everything is merged
+  and only the close and cleanup are left, the land and its dry run also
+  refuse a live agent, a worktree with another branch or a git operation, and
+  (unless this call has `--keep-workflow`, which decides for the retry)
+  uncommitted or untracked files in a worktree; the cleanup that a restarted
+  daemon does on its own keeps the workflow in those cases and says why in
+  `workflow_error`. Every repo is verified before
+  the first default branch moves, so a move during the check merges nothing. A land that does not land
+  leaves the run `land_failed`; `status` shows the last land in `run.land`.
+- The project's `feature_runs` block in `projects.json` (the only place)
+  sets `branch_template`, `check`, `check_timeout_secs`, `land.merge_style`,
+  `land.allow_skip_check`, `land.hooks`, `land.push` (default off),
+  `land.auto` (needs a `check`; a failed auto land is not tried again until
+  the run is `ready_to_land` again), `house_rules`, `house_rules_file`,
+  `merge_rules` and `runtime`: `slots` (how many runs may be active; a slot
+  is free when its run has ended and its teardown has run), `env` (with
+  `{slot}`, `{port}` = `port_base + slot*port_step`, `{run}`,
+  `{branch_slug}`; `BEADS_DIR` and `SINGL_*` names are refused; it goes,
+  with `SINGL_RUN`, `SINGL_BRANCH`,
+  `SINGL_WORKFLOW_DIR` and `SINGL_SLOT`, to every agent of the run's flows,
+  to setup, teardown, the hooks and the check), `setup`, `teardown` (each
+  once per run, in the workflow dir; a teardown also runs after a failed
+  setup, at a land and at an abandon), and `exclusive` (steps among `setup`,
+  `hooks`, `check`, `teardown` that run one at a time in the project). A
+  hook's env also has `SINGL_REPO`, `SINGL_DEFAULT_BRANCH`,
+  `SINGL_BASE_COMMIT`, `SINGL_MERGE_BASE`, `SINGL_FEATURE_BRANCH`,
+  `SINGL_FEATURE_COMMIT` and `SINGL_ADDED_FILES` (a file listing the paths
+  the branch adds). `land.after_land` and `flow_defaults` are kept but not
+  done by this version; a land warns. A wrong value is `BAD_REQUEST`.
+- `queue retry` of a run flow's task is `CONFLICT`, with one exception: the
+  commit step of an accepted flow, while no other flow of the run is live or
+  unwritten and none has started or gone on since. For any other step use
+  `flow retry-step` or `flow continue`. A retry of an older task whose work
+  dir is in a live run's workflow is refused too, and so is one of a task of
+  an ended run's flow.
+- `wait` blocks until the run's current flow has ended **and** its end is
+  written: the commit step has settled and the beads are marked. The current
+  flow is the live one, else the one that started or went on last. Exit `0` only
+  for `outcome` `idle` (no live flow; the last one was accepted, or there was
+  none; `run.state` says what is next). Exit `1`: `flow_failed` (rejected,
+  errored, cancelled, commit step failed, or no new commit; `reason` says
+  which), `waiting_human` (returns early; `waiting` names each task and
+  question) and `timeout` (`timed_out: true`; `reason` says when bd refuses the
+  marks, which the daemon retries). The default timeout is none.
+- `status` is the graph of the target with the run's states, plus `run`
+  (`state`, `default_moved`: per repo, commits on the default branch that the
+  run's branch lacks), `next` (`ready`, `needs_decision`, `blocked_by_run`,
+  `failed`), `flows` (with `bead_ids`, `rounds`, the commit task and
+  `settled`), `scope_log` and `progress`. A done bead has its `flow` and
+  `commits`. In a run, `ready` means the run holds the bead; a bead it does
+  not hold is `waiting`, with a `not_claimed` warning that says why. The scope
+  is **live**: on every `status`, and every 30 s in the daemon, a bead that
+  joins the graph is claimed (`added_by: "sweep"`, "Added since start") and one
+  that leaves gets its prior status, assignee and `singl.*` metadata back, both
+  logged in `scope_log`. So `status` can write to bd. A cycle sets
+  `run.scope_error`; then `beads` is empty, nothing is claimed and no flow
+  starts until the edge is fixed. Run states: `active`, `waiting` (for a
+  decision, another run or a bead it cannot claim), `stopped`,
+  `ready_to_land`, `landing`, `land_failed`, `landed`, `abandoned`.
+- `abandon` cancels the live flow (or its commit step) and gives every bead the
+  run still holds its prior status and assignee back. A bead with work (done,
+  failed or in a flow) keeps `singl.run` and `singl.branch`, gets
+  `singl.state=abandoned` and a comment that says where the work is. A bead
+  somebody else took, or that is closed, is left alone (`left`). The branch and
+  worktrees are kept and `remove_command` removes them; `--remove-workflow`
+  does that at once, deleting the branch locally and on origin together with
+  uncommitted work (it asks first on a terminal, and does not ask a script).
+  Never abandon a run without the user's approval. If a bead cannot be
+  released the command exits `1` and the run stays; run it again. It is
+  refused while the run lands, when a land merged part of it, and while
+  its start's setup still runs. It runs and waits for
+  `runtime.teardown` once (before `--remove-workflow` removes the
+  workflow); a failed teardown is a warning, and the slot is free all the
+  same (not for one that a stop cut off: see `start`).
+- While a run lives, `flow start` and `queue add` are refused (`CONFLICT`) with
+  a `--workdir` inside its workflow, so is `flow continue` of an older flow
+  there, and `--bead` is refused for a bead the run holds.
+- `start` needs `--project` (or `--repo`); the other verbs take it only as a
+  check. No feature verb uses the cwd. Exit `0` ok, `1` error (unknown run or
+  bead: `NOT_FOUND`), `2` usage.
 
 **3 — wait for the queue, then read the results.** `queue wait` blocks by
 polling the daemon (no streaming) and fully supports `--json`:
@@ -518,11 +910,11 @@ task, not a follow-up message.
 Steering a queue in flight:
 
 ```
-singl queue retry  --id <task-id>                   # requeue a failed/cancelled/skipped task
+singl queue retry  --id <task-id>                   # requeue a failed/cancelled/skipped task (feature runs limit it, step 2d)
 singl queue cancel --id <task-id>                   # or --queue <id> for the whole queue
 singl queue pause  --queue <id>                     # stop dispatching new tasks; running ones continue
 singl queue resume --queue <id>
-singl queue remove --queue <id>                     # forget a drained queue + delete its state file
+singl queue remove --queue <id>                     # forget a drained queue + delete its state file (a run flow's queue: refused until the flow's end is written)
 ```
 
 `remove` is refused while any task is still `running`; cancel or wait first.
@@ -779,7 +1171,7 @@ idempotent for the repos that already cleaned.
 | `agents` | list get spawn resume kill remove output input wait wait-all watch watch-all chat stats | `--id` `--workdir` `--prompt` `--message` `--offset` `--tail` (`output`) `--last` (`get` only) `--full` `--model` `--effort` `--smart-route` `--max-turns` `--timeout` `--interval` `--any` `--backend` |
 | `flow` | start continue list show tree wait cancel remove | `--workdir` `--prompt` `--jira` `--bead` `--project` `--repo` (with `--bead`) `--review-prompt` `--max-rounds` `--rounds` (continue: extra rounds, default 3) `--title` `--id` `--state` `--model` `--effort` `--timeout` `--interval` `--backend` `--context-file` `--allowed-tools` `--reviewer-model` `--reviewer-effort` `--smart-route` `--no-smart-route` (no `--use-worktree`; `--max-retries` is rejected) |
 | `project` | list status load info refresh update branch-check context workflows | `--name` (load) `--project` (handle) `--branch` `--dir` (update) |
-| `workflows` | list create remove discover | `--project` `--branch` `--base-dir` (create makes a worktree per repo; remove tears the whole workflow down) |
+| `workflows` | list create remove discover | `--project` `--branch` `--base-dir` `--base origin\|local` (create makes a worktree per repo, `--base local` cuts from the local default branch; remove tears the whole workflow down) |
 | `branches` | list checkout create delete head compare | `--repo` `--branch` `--start-point` `--base` `--head` `--force` |
 | `diff` | workdir branch file staged unstaged merge-base all-repos | `--repo` `--base` `--head` `--file` `--project` |
 | `commit` | suggest generate stage create files diff file-diff cherry-pick reset amend | `--repo` `--hash` `--file` (repeatable) `--all` `--message` `--mode soft\|mixed\|hard` |
@@ -792,6 +1184,7 @@ idempotent for the repos that already cleaned.
 | `forge` | info auth provider | `--repo` |
 | `jira` | search get mine create update comment link ai | `--jql` `--key` `--project` `--type` `--summary` `--desc` `--field` `--value` `--body` `--from` `--to` |
 | `jira ai` | refine stories review | `--key` `--repo` `--focus` `--instruction` `--project` |
+| `feature` | start flow wait status list land abandon | `--project` `--repo` `--target` `--branch` `--base-dir` `--rules-file` `--no-overlap` (start) `--run` (all but start, list) `--beads` `--update` `--prompt` `--workdir` and the other `flow start` flags except `--jira` `--bead` (flow) `--timeout` `--interval` (wait) `--state` (list) `--dry-run` `--keep-workflow` `--no-check` `--no-wait` (land) `--remove-workflow` (abandon) |
 | `beads` | list ready show create update close comment dep status install init | `--project` `--repo` `--id` `--status` `--priority` `--label` `--assignee` `--limit` `--title` `--description` `--type` `--labels` `--deps` `--repo-name` `--reason` `--force` `--body` `--on` `--prefix` `--viewer` `--run` (`dep add`, `dep remove`) |
 
 Streaming (blocking) commands: `agents watch`, `agents watch-all`, `agents chat`,
@@ -881,7 +1274,17 @@ unfinished, else `success`; skipped jobs are ignored unless all were skipped (`s
   `F10` in project mode when its beads are `ready`, and always under `g`, `i`:
   `j`/`k` move, `enter` details, `f` open/ready/all, `r` refresh, `v` opens
   `bv`, `i` offers install or init behind a confirmation showing the exact
-  command.
+  command. Above the issues it lists the project's **feature runs** (id,
+  state, target, `done/total` and what the rest of the scope does, branch,
+  `▶` the live flow; ended runs only with the filter `all`); `j`/`k` move
+  over the runs and the issues as one list. `enter` on a run shows what
+  `feature status` shows: the next command (shown, never run), the last land
+  with its outcome and reason, the graph in layers with state icons, the
+  flows and the scope changes. `a` jumps to the run's live flow in the Flows
+  view (in the detail: its last flow when none is live), `A` to that flow's
+  newest agent. An issue that a run holds shows `fr2·on-branch`,
+  `fr2·in-flow`, …. The view starts, lands and abandons nothing: that is the
+  CLI's (`singl feature …`).
 - The TUI has a **Flows view** — `F6` in repo mode, `F7` in project mode (it sits
   right after Agents) — with the flow list on the left and the selected flow's
   round/step tree on the right: `tab` switches pane, `j`/`k` and arrows move,

@@ -1,0 +1,306 @@
+[
+  {
+    "id": "px-d1",
+    "title": "Decide CSV delimiter and encoding",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "decision",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:45Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:45Z",
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "px-e1.4",
+    "title": "Export API endpoint",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "task",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:41Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:41Z",
+    "dependencies": [
+      {
+        "issue_id": "px-e1.4",
+        "depends_on_id": "px-e1",
+        "type": "parent-child",
+        "created_at": "2026-11-27T17:51:41Z",
+        "created_by": "t",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "px-e1.4",
+        "depends_on_id": "px-e1.2",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:49Z",
+        "created_by": "t",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "px-e1.4",
+        "depends_on_id": "px-e1.3",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:49Z",
+        "created_by": "t",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 2,
+    "dependent_count": 3,
+    "comment_count": 0,
+    "parent": "px-e1"
+  },
+  {
+    "id": "px-e1.1",
+    "title": "Add reports table migration",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "task",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:37Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:37Z",
+    "labels": [
+      "migration"
+    ],
+    "dependencies": [
+      {
+        "issue_id": "px-e1.1",
+        "depends_on_id": "px-e1",
+        "type": "parent-child",
+        "created_at": "2026-11-27T17:51:37Z",
+        "created_by": "t",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0,
+    "parent": "px-e1"
+  },
+  {
+    "id": "px-e1",
+    "title": "Export reports",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "epic",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:36Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:36Z",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "px-a4",
+    "title": "Role model",
+    "status": "in_progress",
+    "priority": 2,
+    "issue_type": "task",
+    "assignee": "singularity",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:46Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:52Z",
+    "started_at": "2026-11-27T17:51:52Z",
+    "metadata": {
+      "singl.run": "fr1",
+      "singl.state": "in_flow",
+      "singl.branch": "feat/roles"
+    },
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "px-z1",
+    "title": "Dashboard that shows exports",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:46Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:46Z",
+    "dependencies": [
+      {
+        "issue_id": "px-z1",
+        "depends_on_id": "px-e1.4",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:51Z",
+        "created_by": "t",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "px-c9",
+    "title": "Upgrade csv library",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "chore",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:45Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:45Z",
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "px-e1.5",
+    "title": "Permission check on export",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:42Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:42Z",
+    "dependencies": [
+      {
+        "issue_id": "px-e1.5",
+        "depends_on_id": "px-a4",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:50Z",
+        "created_by": "t",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "px-e1.5",
+        "depends_on_id": "px-e1.4",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:50Z",
+        "created_by": "t",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "px-e1.5",
+        "depends_on_id": "px-e1",
+        "type": "parent-child",
+        "created_at": "2026-11-27T17:51:43Z",
+        "created_by": "t",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 2,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "px-e1"
+  },
+  {
+    "id": "px-e1.3",
+    "title": "CSV writer",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:40Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:40Z",
+    "dependencies": [
+      {
+        "issue_id": "px-e1.3",
+        "depends_on_id": "px-e1",
+        "type": "parent-child",
+        "created_at": "2026-11-27T17:51:40Z",
+        "created_by": "t",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "px-e1.3",
+        "depends_on_id": "px-d1",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:48Z",
+        "created_by": "t",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "px-e1.3",
+        "depends_on_id": "px-c9",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:48Z",
+        "created_by": "t",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 2,
+    "dependent_count": 1,
+    "comment_count": 0,
+    "parent": "px-e1"
+  },
+  {
+    "id": "px-e1.2",
+    "title": "Report repository layer",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:38Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:38Z",
+    "dependencies": [
+      {
+        "issue_id": "px-e1.2",
+        "depends_on_id": "px-e1",
+        "type": "parent-child",
+        "created_at": "2026-11-27T17:51:39Z",
+        "created_by": "t",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "px-e1.2",
+        "depends_on_id": "px-e1.1",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:47Z",
+        "created_by": "t",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 1,
+    "comment_count": 0,
+    "parent": "px-e1"
+  },
+  {
+    "id": "px-e1.6",
+    "title": "Docs and config flag",
+    "status": "open",
+    "priority": 3,
+    "issue_type": "task",
+    "owner": "t@example.invalid",
+    "created_at": "2026-11-27T17:51:43Z",
+    "created_by": "t",
+    "updated_at": "2026-11-27T17:51:43Z",
+    "dependencies": [
+      {
+        "issue_id": "px-e1.6",
+        "depends_on_id": "px-e1.4",
+        "type": "blocks",
+        "created_at": "2026-11-27T17:51:51Z",
+        "created_by": "t",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "px-e1.6",
+        "depends_on_id": "px-e1",
+        "type": "parent-child",
+        "created_at": "2026-11-27T17:51:44Z",
+        "created_by": "t",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 0,
+    "comment_count": 0,
+    "parent": "px-e1"
+  }
+]

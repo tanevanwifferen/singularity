@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 
+	"gitlab.com/tanevanwifferen1/singularity/internal/beads"
 	"gitlab.com/tanevanwifferen1/singularity/internal/beadsync"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
@@ -28,14 +29,27 @@ func wireBeads(services *service.Services, runner *queue.EngineRunner, tasks *qu
 	if !ok {
 		return beadsync.New(nil, nil, nil)
 	}
-	runner.SetTaskDecorator(beadsDecorator(host, tasks, flows))
+	var runEnv func(string) []string
+	if envs, ok := services.Feature.(runEnvHost); ok {
+		runEnv = envs.RunEnv
+	}
+	runner.SetTaskDecorator(beadsDecorator(host, tasks, flows, runEnv))
 	lifecycle := beadsync.New(flows, tasks, host)
+	if settler, ok := services.Feature.(beadsync.RunSettler); ok {
+		lifecycle.SetRunSettler(settler)
+	}
 	tasks.AddChangeObserver(func(queue.Task) { lifecycle.Notify() })
 	flows.OnFlowChange(func(f flow.Flow) {
 		flowHook(f)
 		lifecycle.Notify()
 	})
 	return lifecycle
+}
+
+// runEnvHost gives the runtime environment of a feature run (plan section
+// 5.3), for the agents of its flows.
+type runEnvHost interface {
+	RunEnv(runID string) []string
 }
 
 type headRecorder interface {
@@ -46,8 +60,11 @@ type flowGetter interface {
 	Get(flowID string) (flow.Flow, error)
 }
 
-// beadsDecorator runs just before a task's agent is spawned.
-func beadsDecorator(host beadsHost, tasks headRecorder, flows flowGetter) queue.TaskDecorator {
+// beadsDecorator runs just before a task's agent is spawned. runEnv, when
+// set, gives the runtime environment of a feature run: every agent of the
+// run's flows gets it.
+func beadsDecorator(host beadsHost, tasks headRecorder, flows flowGetter,
+	runEnv func(runID string) []string) queue.TaskDecorator {
 	return func(ctx context.Context, t queue.Task) (string, []string) {
 		// Taken now, with no agent of the task having run, so a commit
 		// made by earlier work in the directory is not credited to it.
@@ -56,24 +73,34 @@ func beadsDecorator(host beadsHost, tasks headRecorder, flows flowGetter) queue.
 				log.Printf("beads: recording the starting commits of task %s: %v", t.ID, err)
 			}
 		}
-		return host.AgentContext(ctx, t.WorkDir, taskBeadsDir(flows, t))
+		f, ofFlow := stepFlow(flows, t)
+		dir := t.BeadsDir
+		if dir == "" && ofFlow {
+			dir = f.BeadsDir
+		}
+		paragraph, env := host.AgentContext(ctx, t.WorkDir, dir)
+		if ofFlow && f.RunID != "" {
+			if paragraph != "" {
+				paragraph += "\n\n" + beads.RunParagraph(f.RunID)
+			}
+			if runEnv != nil {
+				env = append(env, runEnv(f.RunID)...)
+			}
+		}
+		return paragraph, env
 	}
 }
 
-// taskBeadsDir is the database of the bead a task works on: its own, or for
-// a flow's step, which carries none, the flow's. A task someone else added
+// stepFlow is the flow that a task is a step of. A task someone else added
 // to a flow's queue for another directory is not a step of the flow.
-func taskBeadsDir(flows flowGetter, t queue.Task) string {
-	if t.BeadsDir != "" {
-		return t.BeadsDir
-	}
+func stepFlow(flows flowGetter, t queue.Task) (flow.Flow, bool) {
 	id, ok := strings.CutPrefix(t.QueueID, "flow-")
 	if !ok {
-		return ""
+		return flow.Flow{}, false
 	}
 	f, err := flows.Get(id)
 	if err != nil || f.QueueID != t.QueueID || f.WorkDir != t.WorkDir {
-		return ""
+		return flow.Flow{}, false
 	}
-	return f.BeadsDir
+	return f, true
 }

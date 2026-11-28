@@ -94,6 +94,8 @@ func main() {
 		code = cmdJira(ctx, verb, rest)
 	case "beads":
 		code = cmdBeads(ctx, verb, rest)
+	case "feature":
+		code = cmdFeature(ctx, verb, rest)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -135,7 +137,8 @@ Commands:
   project    list | status | load | info | refresh | branch-check | context | workflows
   forge      info | auth | provider
   jira       search | get | mine | create | update | comment | link | ai
-  beads      list | ready | show | create | update | close | comment | dep | status | install | init   (pass --project)
+  beads      list | ready | show | graph | create | update | close | comment | dep | status | install | init   (pass --project)
+  feature    start | flow | wait | status | list | land | abandon   (feature runs: one bead and all it needs, on one workflow; pass --project)
 `)
 }
 

@@ -32,4 +32,5 @@ type Services struct {
 	Flow     FlowService
 	Jira     JiraService
 	Beads    BeadsService
+	Feature  FeatureService
 }

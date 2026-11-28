@@ -258,3 +258,21 @@ func getConflictingFiles(repoPath string) ([]string, error) {
 	}
 	return conflicts, nil
 }
+
+// CountCommits counts the commits reachable from to and not from from.
+func CountCommits(repoPath, from, to string) (int, error) {
+	out, err := exec.Command("git", "-C", repoPath, "rev-list", "--count", from+".."+to).Output()
+	if err != nil {
+		return 0, fmt.Errorf("rev-list %s..%s failed: %w", from, to, err)
+	}
+	return strconv.Atoi(strings.TrimSpace(string(out)))
+}
+
+// ResolveCommit returns the commit hash that ref names.
+func ResolveCommit(repoPath, ref string) (string, error) {
+	out, err := exec.Command("git", "-C", repoPath, "rev-parse", "--verify", "--quiet", ref+"^{commit}").Output()
+	if err != nil {
+		return "", fmt.Errorf("rev-parse %s failed: %w", ref, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}

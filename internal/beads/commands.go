@@ -100,6 +100,18 @@ func (r Runner) List(ctx context.Context, ws Workspace, f ListFilter) ([]Issue, 
 	return issues, nil
 }
 
+// Every returns every issue of ws with its dependency edges, in one call.
+// `bd list --all` still hides gates, infrastructure beads, templates and
+// wisps; they are asked for too, because a dependency may point at one.
+func (r Runner) Every(ctx context.Context, ws Workspace) ([]Issue, error) {
+	var issues []Issue
+	if err := r.read(ctx, ws, &issues, "list", "--all", "--include-gates", "--include-infra",
+		"--include-templates", "--include-ephemeral", "--limit=0"); err != nil {
+		return nil, err
+	}
+	return issues, nil
+}
+
 // Ready runs `bd ready`: the open issues with no unfinished blocker. It has
 // no status filter.
 func (r Runner) Ready(ctx context.Context, ws Workspace, f ListFilter) ([]Issue, error) {

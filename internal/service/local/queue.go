@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
@@ -18,6 +19,10 @@ import (
 type localQueueService struct {
 	mgr   *queue.Manager
 	beads *localBeadsService
+	// runs are the feature runs, whose worktrees take no plain task, and
+	// feature is what guards a retry of a task there.
+	runs    *featurerun.Registry
+	feature *localFeatureService
 }
 
 // Add submits a batch of task specs as one atomic unit.
@@ -27,6 +32,12 @@ func (s *localQueueService) Add(ctx context.Context, specs []service.TaskSpec) (
 	}
 	if s.mgr == nil {
 		return nil, service.ErrUnavailable
+	}
+	// Before any bead is claimed: one such task refuses the whole batch.
+	for _, spec := range specs {
+		if err := refuseRunDir(s.runs, spec.WorkDir); err != nil {
+			return nil, err
+		}
 	}
 	specs, claimed, err := s.claimBeads(ctx, specs)
 	if err != nil {
@@ -133,7 +144,8 @@ func (s *localQueueService) CancelQueue(ctx context.Context, queueID string) err
 	return mapQueueErr(s.mgr.CancelQueue(queueID))
 }
 
-// Retry puts a failed, cancelled, skipped or done task back in line.
+// Retry puts a failed, cancelled, skipped or done task back in line. A
+// feature run may refuse it (feature_retry.go).
 func (s *localQueueService) Retry(ctx context.Context, taskID string) error {
 	if err := checkCtx(ctx); err != nil {
 		return err
@@ -141,7 +153,7 @@ func (s *localQueueService) Retry(ctx context.Context, taskID string) error {
 	if s.mgr == nil {
 		return service.ErrUnavailable
 	}
-	return mapQueueErr(s.mgr.Retry(taskID))
+	return s.feature.retryTask(taskID, func() error { return mapQueueErr(s.mgr.Retry(taskID)) })
 }
 
 // Answer delivers the operator's reply to a task waiting for input. Inert
@@ -186,7 +198,7 @@ func (s *localQueueService) RemoveQueue(ctx context.Context, queueID string) err
 	if s.mgr == nil {
 		return service.ErrUnavailable
 	}
-	return mapQueueErr(s.mgr.RemoveQueue(queueID))
+	return s.feature.removeQueue(queueID, func() error { return mapQueueErr(s.mgr.RemoveQueue(queueID)) })
 }
 
 // mapQueueErr translates the queue package's sentinels into the service

@@ -303,7 +303,7 @@ func TestEnsureWorktree_FetchesStaleRemoteTrackingRef(t *testing.T) {
 	root := t.TempDir()
 	repo, staleTip, newTip, _ := newRemoteBackedRepo(t, root)
 
-	res, err := ensureWorktree(repo, filepath.Join(root, "wt"), "feature/x", "main")
+	res, err := ensureWorktree(repo, filepath.Join(root, "wt"), "feature/x", "main", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func TestEnsureWorktree_FetchFailureFallsBackWithWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := ensureWorktree(repo, filepath.Join(root, "wt"), "feature/x", "main")
+	res, err := ensureWorktree(repo, filepath.Join(root, "wt"), "feature/x", "main", "")
 	if err != nil {
 		t.Fatalf("fetch failure must not abort the create: %v", err)
 	}
@@ -343,7 +343,7 @@ func TestReattachWorktree_DoesNotFetchOrMoveBranch(t *testing.T) {
 	wt := filepath.Join(root, "wt")
 	gitT(t, repo, "worktree", "add", "-b", "feature/x", wt, staleTip)
 
-	res, err := reattachWorktree(repo, wt, "feature/x", "main")
+	res, err := reattachWorktree(repo, wt, "feature/x", "main", "")
 	if err != nil {
 		t.Fatal(err)
 	}

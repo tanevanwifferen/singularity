@@ -19,21 +19,37 @@ func (v *BeadsView) handleKey(msg tea.KeyMsg) tea.Cmd {
 	case "k", "up":
 		v.move(-1)
 	case "enter":
-		if v.phase == beadsReady && !v.showDetail {
+		switch {
+		case v.phase != beadsReady || v.showDetail || v.runs.open:
+		case v.runs.focus:
+			if r, ok := v.selectedRun(); ok {
+				return v.openRun(r.ID)
+			}
+		default:
 			return v.openDetail()
 		}
 	case "esc":
 		v.showDetail, v.detail, v.output = false, nil, ""
+		v.closeRun()
+	case "a":
+		return v.jumpToFlow()
+	case "A":
+		return v.jumpToAgent()
 	case "r":
 		v.output = ""
-		cmd := v.load(true)
+		cmds := []tea.Cmd{v.load(true)}
 		if v.showDetail {
-			return tea.Batch(cmd, v.openDetail())
+			cmds = append(cmds, v.openDetail())
 		}
-		return cmd
+		if v.runs.open {
+			cmds = append(cmds, v.openRun(v.runs.runID))
+		}
+		return tea.Batch(cmds...)
 	case "f":
 		v.filter = (v.filter + 1) % beadsFilterCount
 		v.cursor, v.showDetail, v.detail = 0, false, nil
+		v.runs.focus, v.runs.cursor = false, 0
+		v.closeRun()
 		v.issues = nil
 		return v.load(false)
 	case "v":
@@ -46,12 +62,16 @@ func (v *BeadsView) handleKey(msg tea.KeyMsg) tea.Cmd {
 
 // move moves the list cursor, or scrolls the detail pane when it is open.
 func (v *BeadsView) move(delta int) {
-	if v.showDetail {
+	switch {
+	case v.runs.open:
+		last := max(len(v.runDetailLines())-v.detailHeight(), 0)
+		v.runs.scroll = max(min(v.runs.scroll+delta, last), 0)
+	case v.showDetail:
 		last := max(len(v.detailLines())-v.detailHeight(), 0)
 		v.detailScroll = max(min(v.detailScroll+delta, last), 0)
-		return
+	default:
+		v.moveInList(delta)
 	}
-	v.cursor = max(min(v.cursor+delta, len(v.issues)-1), 0)
 }
 
 func (v *BeadsView) openPicker(title string, labels []string, choose func(int) tea.Cmd) {

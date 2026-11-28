@@ -47,6 +47,9 @@ func (s *localBeadsService) lookupBead(ctx context.Context, workDir, projectArg,
 	if err != nil {
 		return nil, mapBeadsErr(err)
 	}
+	if err := s.refuseRunBead(ws, issue); err != nil {
+		return nil, err
+	}
 	if issue.Status == "closed" {
 		return nil, errFromSentinel{sentinel: service.ErrConflict, original: fmt.Errorf(
 			"bead %s is already closed; reopen it first (`singl beads update %s--id %s --status open`)",

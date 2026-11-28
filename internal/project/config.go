@@ -25,6 +25,8 @@ type ProjectDef struct {
 	// to guess a scan directory from the repo paths. Optional: projects
 	// written by hand or by older versions leave it empty.
 	Root string `json:"root,omitempty"`
+	// FeatureRuns configures feature runs (feature_config.go).
+	FeatureRuns *FeatureRunsConfig `json:"feature_runs,omitempty"`
 }
 
 // RepoDef defines a single repo within a project

@@ -127,7 +127,7 @@ func (m *Manager) step(snap *Flow, cur *Round, taskID string) (t queue.Task, ok 
 // attempt can read another's file and a re-run attempt truncates its own.
 func (m *Manager) readRoundVerdict(snap *Flow, cur *Round) (Flow, bool) {
 	path := m.verdictPath(snap.ID, cur.N, cur.ReviewAttempt)
-	v, err := readVerdictFile(path)
+	v, err := readVerdictFile(path, snap.BeadIDs)
 	if err == nil {
 		if v.Decision == DecisionAccept {
 			return m.settleRound(snap, cur, RoundAccepted, v, StateAccepted, "",

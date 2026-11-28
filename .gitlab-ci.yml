@@ -52,7 +52,10 @@ test:
   script:
     - go fmt ./... && git diff --exit-code
     - go vet ./...
-    - go test -race ./...
+    # cmd/singl takes about 4 minutes under -race on a fast host (plan notes
+    # 88 and 93); the 10-minute default leaves too little room on a slower
+    # runner.
+    - go test -race -timeout 30m ./...
 
 release:
   stage: release

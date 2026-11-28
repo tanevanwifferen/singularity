@@ -85,6 +85,9 @@ type FeatureWorkflow struct {
 	Error      string                   `json:"error,omitempty"`
 	AgentID    string                   `json:"agent_id,omitempty"`
 	JiraURL    string                   `json:"jira_url,omitempty"`
+	// Base is where new branches are cut from: BaseLocal, or empty for
+	// origin. It is kept so that a repo added later starts the same way.
+	Base string `json:"base,omitempty"`
 
 	project *Project
 	mu      sync.RWMutex
@@ -356,7 +359,7 @@ func (fw *FeatureWorkflow) SyncRepos(proj *Project, stop func(worktreePath strin
 		if fresh[wr] {
 			create = ensureWorktree // a repo new to the workflow must get a new branch
 		}
-		res, err := create(wr.OriginalPath, wr.WorktreePath, fw.BranchName, wr.DefaultBranch)
+		res, err := create(wr.OriginalPath, wr.WorktreePath, fw.BranchName, wr.DefaultBranch, fw.Base)
 		if err != nil {
 			setResult(wr, fmt.Sprintf("create worktree: %v", err))
 			return
@@ -479,14 +482,15 @@ func (r worktreeResult) applyTo(wr *WorkflowRepo) {
 }
 
 // ensureWorktree creates a worktree of repoPath at worktreePath on a brand-new
-// branch cut from the freshly fetched origin/<default>. It never adopts: if
+// branch cut from the freshly fetched origin/<default>, or, with base
+// BaseLocal, from the local default branch. It never adopts: if
 // the branch already exists (locally, on origin, or as the default branch) or
 // is already checked out in a worktree, it refuses with a *BranchExistsError,
 // because a workflow force-deletes its branch on removal and so may only own
 // a branch it created itself.
 //
 // Callers hold no lock.
-func ensureWorktree(repoPath, worktreePath, branch, defaultBranch string) (worktreeResult, error) {
+func ensureWorktree(repoPath, worktreePath, branch, defaultBranch, base string) (worktreeResult, error) {
 	if where := branchConflict(repoPath, defaultBranch, branch); where != "" {
 		return worktreeResult{}, &BranchExistsError{Branch: branch, Repos: []string{fmt.Sprintf("%s (%s)", repoPath, where)}}
 	}
@@ -515,19 +519,28 @@ func ensureWorktree(repoPath, worktreePath, branch, defaultBranch string) (workt
 	// fall back to the local default branch when there is no remote-tracking
 	// ref (never fetched, or a local-only repo).
 	startPoint := "origin/" + defaultBranch
-	if !git.RefExists(repoPath, startPoint) {
+	baseRef := ""
+	switch {
+	case base == BaseLocal:
+		startPoint, res.Warning = localStart(repoPath, defaultBranch, res.Warning)
+		baseRef = defaultBranch
+	case !git.RefExists(repoPath, startPoint):
 		if git.RefExists(repoPath, defaultBranch) {
 			startPoint = defaultBranch
 		} else {
 			startPoint = "" // let git use HEAD
 		}
 	}
+	if baseRef == "" {
+		baseRef = startPoint
+	}
 	if err := git.CreateWorktree(repoPath, worktreePath, branch, true, startPoint); err != nil {
+		dropOrphanBranch(repoPath, branch, startPoint)
 		return worktreeResult{}, err
 	}
 	res.Path = worktreePath
-	res.BaseRef = startPoint
-	if startPoint == "" {
+	res.BaseRef = baseRef
+	if baseRef == "" {
 		res.BaseRef = "HEAD"
 	}
 	if commit, err := git.GetHEAD(worktreePath); err == nil {
@@ -561,7 +574,7 @@ func (fw *FeatureWorkflow) CreateAllWorktrees() error {
 		repos = append(repos, wr)
 	}
 	forEachRepoByDepth(repos, false, func(wr *WorkflowRepo) {
-		res, err := ensureWorktree(wr.OriginalPath, wr.WorktreePath, fw.BranchName, wr.DefaultBranch)
+		res, err := ensureWorktree(wr.OriginalPath, wr.WorktreePath, fw.BranchName, wr.DefaultBranch, fw.Base)
 
 		fw.mu.Lock()
 		defer fw.mu.Unlock()
@@ -637,11 +650,20 @@ func (fw *FeatureWorkflow) RemoveAllWorktrees() error {
 		}
 	})
 
-	// Remove the workflow directory (baseDir/sanitized-branch/) now that
-	// all repo worktrees inside it have been removed, along with any
-	// intermediate dirs a nested layout created.  os.Remove only succeeds
-	// on empty directories, so a worktree that failed to remove and left
-	// files behind is left alone.
+	fw.removeWorkflowDirs()
+
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.State = WorkflowDone
+	return nil
+}
+
+// removeWorkflowDirs removes the workflow directory
+// (baseDir/sanitized-branch/) once the repo worktrees inside it are gone,
+// along with any intermediate dirs a nested layout created. os.Remove only
+// succeeds on empty directories, so a worktree that failed to remove and left
+// files behind is left alone.
+func (fw *FeatureWorkflow) removeWorkflowDirs() {
 	workflowDir := filepath.Join(fw.BaseDir, sanitizeBranchForPath(fw.BranchName))
 	fw.mu.RLock()
 	for _, wr := range fw.Repos {
@@ -649,11 +671,6 @@ func (fw *FeatureWorkflow) RemoveAllWorktrees() error {
 	}
 	fw.mu.RUnlock()
 	os.Remove(workflowDir)
-
-	fw.mu.Lock()
-	defer fw.mu.Unlock()
-	fw.State = WorkflowDone
-	return nil
 }
 
 // removeEmptyParents removes the (empty) directories between path and stop,

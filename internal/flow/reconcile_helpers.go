@@ -55,7 +55,10 @@ func (m *Manager) prepareVerdictPath(flowID string, round, attempt int) string {
 // unparseable one (§3.2), and so is a manager with nowhere to have put it: the
 // alternative is inferring an accept from a task exiting cleanly, which is the
 // one thing this design never does.
-func readVerdictFile(path string) (*Verdict, error) {
+//
+// beadIDs are the beads of a feature run flow, which the verdict has to judge
+// one by one; it is empty for every other flow.
+func readVerdictFile(path string, beadIDs []string) (*Verdict, error) {
 	if path == "" {
 		return nil, fmt.Errorf("%w: no state directory is configured, so no verdict could have been written",
 			ErrUnparseable)
@@ -64,7 +67,11 @@ func readVerdictFile(path string) (*Verdict, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnparseable, err)
 	}
-	return ParseVerdict(data)
+	v, err := ParseVerdict(data)
+	if err == nil && len(beadIDs) > 0 {
+		judgeBeads(v, data, beadIDs)
+	}
+	return v, err
 }
 
 // planPath is where the planner was told to write its plan document, beside

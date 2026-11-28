@@ -16,7 +16,7 @@ func TestPrimeGuideCoversDispatcher(t *testing.T) {
 	nouns := []string{
 		"status", "workflows", "agents", "branches", "repos", "stash", "sync",
 		"pipeline", "project", "diff", "commit", "mr", "rebase", "forge", "jira",
-		"queue", "questions", "beads",
+		"queue", "questions", "beads", "feature",
 	}
 	for _, noun := range nouns {
 		if !strings.Contains(primeGuide, "`"+noun+"`") {
@@ -31,6 +31,13 @@ func TestPrimeGuideCoversDispatcher(t *testing.T) {
 	for _, verb := range agentVerbs {
 		if !strings.Contains(primeGuide, verb) {
 			t.Errorf("primer does not mention agents verb %q", verb)
+		}
+	}
+
+	for _, verb := range []string{"feature start", "feature flow", "feature wait", "feature status", "feature list",
+		"feature abandon"} {
+		if !strings.Contains(primeGuide, verb) {
+			t.Errorf("primer does not mention %q", verb)
 		}
 	}
 

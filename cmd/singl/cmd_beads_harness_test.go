@@ -21,6 +21,7 @@ import (
 	"gitlab.com/tanevanwifferen1/singularity/internal/project"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 	"gitlab.com/tanevanwifferen1/singularity/internal/server"
+	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service/local"
 )
 
@@ -31,6 +32,15 @@ type beadsHarness struct {
 	// (other).
 	root, api, web, other string
 	queue                 *queue.Manager
+	// agents run the queue's tasks, once a test starts the scheduler.
+	agents    *scriptedAgents
+	flows     *flow.Manager
+	flowStore *flow.Store
+	// services builds the daemon's services again, over the same state.
+	services func(...local.Option) *service.Services
+	server   *server.Server
+	// cfgPath is the projects.json the daemon reads.
+	cfgPath string
 }
 
 func newBeadsHarness(t *testing.T) *beadsHarness {
@@ -40,6 +50,8 @@ func newBeadsHarness(t *testing.T) *beadsHarness {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	// The workflow state files live here, and os/user ignores HOME.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
 	h := &beadsHarness{t: t, fake: beadstest.New(t), root: filepath.Join(tmp, "x")}
 	h.api, h.web = filepath.Join(h.root, "api"), filepath.Join(h.root, "web")
 	h.other = filepath.Join(tmp, "y", "other")
@@ -66,13 +78,16 @@ func newBeadsHarness(t *testing.T) *beadsHarness {
 	if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	h.cfgPath = cfgPath
 	loader, err := project.NewLoaderFromFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// A queue without a runner records tasks and never dispatches them.
-	h.queue = queue.NewManager(nil, nil)
+	// A queue whose scheduler is not started records tasks and never
+	// dispatches them.
+	h.agents = newScriptedAgents()
+	h.queue = queue.NewManager(h.agents, nil)
 	srv := server.New("unix", "")
 	srv.SetUnixListener(true)
 	store, err := flow.NewStore(filepath.Join(tmp, "flows"))
@@ -80,7 +95,13 @@ func newBeadsHarness(t *testing.T) *beadsHarness {
 		t.Fatal(err)
 	}
 	// No reconciler runs: a started flow stays pending.
-	srv.SetServices(local.New(srv.Engine(), loader, config.JiraConfig{}, h.queue, flow.NewManager(h.queue, store)))
+	h.flowStore = store
+	h.flows = flow.NewManager(h.queue, store)
+	h.server = srv
+	h.services = func(opts ...local.Option) *service.Services {
+		return local.New(srv.Engine(), loader, config.JiraConfig{}, h.queue, h.flows, opts...)
+	}
+	srv.SetServices(h.services())
 
 	// Unix socket paths are limited to about 100 bytes.
 	sockDir, err := os.MkdirTemp("", "bd")

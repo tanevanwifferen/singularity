@@ -16,6 +16,7 @@ type BeadsStub struct {
 	ListFn    func(ctx context.Context, t service.BeadsTarget, f service.BeadsListFilter) (*service.BeadsResult, error)
 	ReadyFn   func(ctx context.Context, t service.BeadsTarget, f service.BeadsListFilter) (*service.BeadsResult, error)
 	ShowFn    func(ctx context.Context, t service.BeadsTarget, id string) (*service.BeadsResult, error)
+	GraphFn   func(ctx context.Context, t service.BeadsTarget, id string, opts service.BeadsGraphOptions) (*service.BeadsGraph, error)
 	ExportFn  func(ctx context.Context, t service.BeadsTarget, repoName string) (*service.BeadsResult, error)
 	InitFn    func(ctx context.Context, t service.BeadsTarget, prefix string, run bool) (*service.BeadsInitResult, error)
 	RefreshFn func(ctx context.Context, t service.BeadsTarget) error
@@ -64,6 +65,13 @@ func (b *BeadsStub) Show(ctx context.Context, t service.BeadsTarget, id string) 
 		return nil, unavail()
 	}
 	return b.ShowFn(ctx, t, id)
+}
+
+func (b *BeadsStub) Graph(ctx context.Context, t service.BeadsTarget, id string, opts service.BeadsGraphOptions) (*service.BeadsGraph, error) {
+	if b.GraphFn == nil {
+		return nil, unavail()
+	}
+	return b.GraphFn(ctx, t, id, opts)
 }
 
 func (b *BeadsStub) Create(context.Context, service.BeadsTarget, service.BeadsCreateSpec, string) (*service.BeadsResult, error) {

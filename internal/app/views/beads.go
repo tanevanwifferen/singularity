@@ -70,6 +70,9 @@ type beadsLoadedMsg struct {
 	issues []service.BeadsIssue
 	ready  map[string]bool
 	err    error
+	// runs are the target's feature runs, or why they could not be listed.
+	runs    []service.FeatureListEntry
+	runsErr error
 }
 
 type beadsDetailMsg struct {
@@ -121,6 +124,9 @@ type BeadsView struct {
 	detail       *service.BeadsIssue
 	detailErr    error
 	detailScroll int
+
+	// runs is the Runs section: the project's feature runs (beads_runs.go).
+	runs beadsRuns
 
 	confirm components.ConfirmPrompt
 	picker  beadsPicker
@@ -197,9 +203,14 @@ func (v *BeadsView) ProbeCmd() tea.Cmd {
 	}
 }
 
-// Init loads the target's beads. The router calls it every time the view
-// is switched to.
-func (v *BeadsView) Init() tea.Cmd { return v.load(false) }
+// Init loads the target's beads and feature runs. The router calls it every
+// time the view is switched to.
+func (v *BeadsView) Init() tea.Cmd {
+	if v.runs.open {
+		return tea.Batch(v.load(false), v.openRun(v.runs.runID))
+	}
+	return v.load(false)
+}
 
 // load fetches the state and the issues. refresh drops the daemon's cached
 // probe first. Only the newest load's reply is applied.
@@ -212,6 +223,7 @@ func (v *BeadsView) load(refresh bool) tea.Cmd {
 	v.gen = beadsGen.Add(1)
 	v.loading = true
 	gen, target, filter, ctx := v.gen, v.target, v.filter, v.ctx()
+	features := v.featureService()
 	return func() tea.Msg {
 		if refresh {
 			// Best effort: the load below reports a daemon that is gone.
@@ -240,7 +252,9 @@ func (v *BeadsView) load(refresh bool) tea.Cmd {
 				return beadsLoadedMsg{gen: gen, res: res, err: err}
 			}
 		}
-		return beadsLoadedMsg{gen: gen, res: res, issues: list.Issues, ready: ready}
+		out := beadsLoadedMsg{gen: gen, res: res, issues: list.Issues, ready: ready}
+		out.runs, out.runsErr = listRuns(ctx, features, target)
+		return out
 	}
 }
 
@@ -262,6 +276,7 @@ func (v *BeadsView) applyLoaded(msg beadsLoadedMsg) tea.Cmd {
 	previous, hadPrevious := v.selected()
 	v.loading, v.err, v.res = false, msg.err, msg.res
 	v.issues, v.ready = msg.issues, msg.ready
+	v.applyRuns(msg.runs, msg.runsErr)
 
 	switch {
 	case msg.err != nil:
@@ -275,6 +290,7 @@ func (v *BeadsView) applyLoaded(msg beadsLoadedMsg) tea.Cmd {
 	}
 	if v.phase != beadsReady {
 		v.showDetail, v.detail = false, nil
+		v.closeRun()
 	}
 
 	if hadPrevious {
@@ -347,6 +363,12 @@ func (v *BeadsView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return v, v.applyExported(msg)
 	case beadsViewerDoneMsg:
 		return v, v.applyViewerDone(msg)
+	case beadsRunStatusMsg:
+		v.applyRunStatus(msg)
+	case beadsFlashMsg:
+		if msg.view == v.id {
+			v.flash = msg.text
+		}
 	case tea.WindowSizeMsg:
 		v.SetSize(msg.Width, msg.Height)
 	}
@@ -359,10 +381,12 @@ func (v *BeadsView) CapturesInput() bool { return v.confirm.Visible || v.picker.
 // KeyBindings lists the view's keys for the help overlay.
 func (v *BeadsView) KeyBindings() []components.KeyBinding {
 	return []components.KeyBinding{
-		{Key: "j/k", Description: "Move"},
-		{Key: "enter", Description: "Issue details"},
+		{Key: "j/k", Description: "Move over the feature runs and the issues"},
+		{Key: "enter", Description: "Run details (graph, flows, last land) / issue details"},
 		{Key: "esc", Description: "Close details"},
-		{Key: "f", Description: "Filter: open, ready, all"},
+		{Key: "a", Description: "Run: its live flow in the Flows view"},
+		{Key: "A", Description: "Run: the agent of its live flow"},
+		{Key: "f", Description: "Filter: open, ready, all (all shows ended runs too)"},
 		{Key: "r", Description: "Refresh"},
 		{Key: "v", Description: "Open in bv"},
 		{Key: "i", Description: "Install beads / initialise / install bv"},

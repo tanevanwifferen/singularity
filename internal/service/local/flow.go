@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/engine"
+	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 	"gitlab.com/tanevanwifferen1/singularity/internal/flow"
 	"gitlab.com/tanevanwifferen1/singularity/internal/queue"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
@@ -31,6 +32,10 @@ type localFlowService struct {
 	beads *localBeadsService
 	// queue is read to see whether a flow's commit step has finished.
 	queue *queue.Manager
+	// runs are the feature runs, whose worktrees take no plain flow, and
+	// feature is what keeps their own flows in step with them.
+	runs    *featurerun.Registry
+	feature *localFeatureService
 }
 
 // Start validates a request and records a new flow.
@@ -40,6 +45,9 @@ func (s *localFlowService) Start(ctx context.Context, req service.FlowStartReque
 	}
 	if s.mgr == nil {
 		return nil, service.ErrUnavailable
+	}
+	if err := refuseRunDir(s.runs, req.WorkDir); err != nil {
+		return nil, err
 	}
 	if req.BeadID != "" {
 		return s.startFromBead(ctx, req)
@@ -59,7 +67,24 @@ func (s *localFlowService) Continue(ctx context.Context, flowID string, extraRou
 	if s.mgr == nil {
 		return nil, service.ErrUnavailable
 	}
-	f, err := s.mgr.Continue(flowID, extraRounds)
+	return s.revive(ctx, flowID, func() (service.Flow, error) { return s.mgr.Continue(flowID, extraRounds) })
+}
+
+// revive runs op, which may set an ended flow going again. A flow of a
+// feature run goes through the run, which takes its beads back into the flow.
+// Any other flow must not come alive in the worktree of a run.
+func (s *localFlowService) revive(ctx context.Context, flowID string, op func() (service.Flow, error)) (*service.Flow, error) {
+	known, err := s.mgr.Get(flowID)
+	if err == nil && known.RunID != "" {
+		return s.feature.reviveRunFlow(ctx, known, op)
+	}
+	if err == nil {
+		if err := refuseRunDir(s.runs, known.WorkDir); err != nil {
+			return nil, err
+		}
+	}
+	// An unknown flow is op's to report.
+	f, err := op()
 	if err != nil {
 		return nil, mapFlowErr(err)
 	}
@@ -142,10 +167,13 @@ func (s *localFlowService) Remove(ctx context.Context, flowID string) error {
 // the commit step: the flow's record is what the bead lifecycle works from,
 // so removing it now would leave the bead in_progress for good.
 func (s *localFlowService) beadSettled(flowID string) error {
+	f, err := s.mgr.Get(flowID)
+	if err == nil && f.RunID != "" {
+		return s.feature.removable(f)
+	}
 	if s.queue == nil {
 		return nil
 	}
-	f, err := s.mgr.Get(flowID)
 	if err != nil || f.BeadID == "" || f.State != flow.StateAccepted || f.CommitTaskID == "" {
 		return nil // Remove reports an unknown flow itself
 	}
@@ -166,11 +194,7 @@ func (s *localFlowService) RetryStep(ctx context.Context, flowID, taskID string)
 	if s.mgr == nil {
 		return nil, service.ErrUnavailable
 	}
-	f, err := s.mgr.RetryStep(flowID, taskID)
-	if err != nil {
-		return nil, mapFlowErr(err)
-	}
-	return &f, nil
+	return s.revive(ctx, flowID, func() (service.Flow, error) { return s.mgr.RetryStep(flowID, taskID) })
 }
 
 // fillAgentStates annotates every step node that names an agent with that

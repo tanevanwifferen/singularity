@@ -21,7 +21,7 @@ func ImplementPrompt(f *Flow) string {
 	var b strings.Builder
 
 	b.WriteString("You are implementing a change in an existing codebase.\n\n")
-	writeNoUserInput(&b)
+	writeWorkInput(&b, f)
 	writeGoal(&b, f.Goal)
 	writePlan(&b, f.Plan)
 	fmt.Fprintf(&b, "## Working directory\n\n%s\n\n", f.WorkDir)
@@ -48,7 +48,7 @@ func FixPrompt(f *Flow, prior []*Round) string {
 
 	round := len(prior) + 1
 	fmt.Fprintf(&b, "You are fixing review findings on a change in an existing codebase. This is round %d.\n\n", round)
-	writeNoUserInput(&b)
+	writeWorkInput(&b, f)
 	writeGoal(&b, f.Goal)
 	writePlan(&b, f.Plan)
 	fmt.Fprintf(&b, "## Working directory\n\n%s\n\n", f.WorkDir)
@@ -156,8 +156,9 @@ func ReviewPrompt(f *Flow, verdictPath, base string) string {
 	b.WriteString("     \"detail\": \"strconv.Atoi on a Retry-After that may be an HTTP-date: returns 0 and retries immediately.\"},\n")
 	b.WriteString("    {\"severity\": \"minor\", \"file\": \"internal/http/retry_test.go\",\n")
 	b.WriteString("     \"detail\": \"No test covers the date form.\"}\n")
-	b.WriteString("  ]\n")
-	b.WriteString("}\n")
+	b.WriteString("  ]")
+	writeBeadsSchema(&b, f.BeadIDs)
+	b.WriteString("\n}\n")
 	b.WriteString("```\n\n")
 
 	b.WriteString("Rules for the fields:\n\n")
@@ -175,6 +176,7 @@ func ReviewPrompt(f *Flow, verdictPath, base string) string {
 		DecisionAccept, SeverityBlocker, SeverityMajor)
 	fmt.Fprintf(&b, "  as a %s. Accept with no findings, or with %s findings only.\n",
 		DecisionReject, SeverityMinor)
+	writeBeadsRules(&b, f.BeadIDs)
 	b.WriteString("\nWriting this file is the only way your decision is recorded. If it is missing or\n")
 	b.WriteString("malformed, your review does not count.\n")
 

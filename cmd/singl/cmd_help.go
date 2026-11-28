@@ -53,6 +53,8 @@ Verbs:
   list     [--status S] [--priority P] [--label L ...] [--assignee A] [--limit N]
   ready    [--label L ...] [--assignee A] [--limit N]    issues with no open blocker
   show     --id <id>                                     one issue with dependencies and comments
+  graph    --id <id> [--all-states] [--depth N]          the bead and everything it needs, in layers
+                                                         (read-only)
   create   --title T [--description D] [--type bug|feature|task|epic|chore] [--priority 0-4]
            [--labels a,b] [--deps id,type:id] [--repo-name R]
   update   --id <id> [--status S] [--priority P] [--assignee A] [--title T] [--description D]
@@ -71,6 +73,7 @@ warning on stderr. Every answer names the project and the beads directory it
 used (--json: project, beads_dir, resolved_from). install is about this host
 and needs no project: without --project or --repo the three are empty.
 `,
+	"feature": featureHelp,
 	"agents": `Usage: singl agents <verb> [flags]
 
 Verbs:
@@ -141,7 +144,9 @@ Verbs:
                                                        keep their stale results — this task's ID
                                                        does not change, so nothing re-triggers them;
                                                        for a flow step use "flow retry-step" instead,
-                                                       which reopens the round so the flow rereads it)
+                                                       which reopens the round so the flow rereads it.
+                                                       In a feature run only the commit step of the
+                                                       flow that worked last can be retried)
   answer    --id <task-id> --message <text>            answer every open question of a waiting_human task
                                                        with one text (one by one: singl questions answer)
   pause     --queue <id>                               stop dispatching new tasks
@@ -221,6 +226,8 @@ Every verb accepts --json. Exit codes: 0 ok, 1 error, 2 usage error.
 Verbs:
   list      --project <handle>                                   persisted workflows
   create    --project <handle> --branch <name> [--base-dir D]    one worktree per repo
+            [--base origin|local]   cut the branch from the fetched origin/<default> (default)
+                                    or from the local default branch
   remove    --project <handle> --branch <name>                   tear the workflow down
   discover  --project <handle>                                   (streaming)
 `,

@@ -67,6 +67,10 @@ func GoalFromBead(issue *beads.Issue) (title, goal string) {
 		if len(about) > 0 {
 			line += " (" + strings.Join(about, ", ") + ")"
 		}
+		// What the owner decided is the reason they closed the decision with.
+		if reason := strings.TrimSpace(d.CloseReason); d.IssueType == "decision" && d.Status == "closed" && reason != "" {
+			line += "\n  Decided: " + strings.ReplaceAll(reason, "\n", "\n  ")
+		}
 		deps = append(deps, line)
 	}
 	section("Depends on", strings.Join(deps, "\n"))

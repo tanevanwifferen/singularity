@@ -124,6 +124,9 @@ func fmtFlow(f api.Flow, steps map[string]api.FlowTreeNode) string {
 		s += fmt.Sprintf("Jira: %s  \n", f.IssueKey)
 	}
 	s += fmtBeadLine(f.BeadID, f.BeadsDir)
+	if f.RunID != "" {
+		s += fmt.Sprintf("Feature run: `%s` · beads %s  \n", f.RunID, strings.Join(f.BeadIDs, ", "))
+	}
 	s += fmt.Sprintf("State: `%s`  \nQueue: `%s`  \nWorkdir: `%s`  \nRounds: %s  \n",
 		f.State, f.QueueID, f.WorkDir, flowRounds(f))
 	if line := fmtFlowOpts(f.Opts); line != "" {
@@ -207,6 +210,13 @@ func fmtFlowVerdict(v *api.FlowVerdict) string {
 		s += " — " + v.Summary
 	}
 	s += "  \n"
+	for _, b := range v.Beads {
+		s += fmt.Sprintf("Bead `%s`: `%s`", b.ID, b.Result)
+		if b.Detail != "" {
+			s += " — " + oneLine(b.Detail)
+		}
+		s += "  \n"
+	}
 	if len(v.Findings) == 0 {
 		return s + "\n_No findings._\n"
 	}

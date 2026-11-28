@@ -48,29 +48,7 @@ func runFlowStart(ctx context.Context, args []string) int {
 	workdir := fs.String("workdir", "", "working directory every round runs in (required)")
 	prompt := fs.String("prompt", "", "the implementer's goal, repeated verbatim to every fixer (required unless --jira or --bead is given; with either, extra instructions)")
 	jiraKey := fs.String("jira", "", "Jira issue key (e.g. PROJ-123) to build the goal from instead of --prompt")
-	reviewPrompt := fs.String("review-prompt", "", "extra instructions for the reviewer")
-	maxRounds := fs.Int("max-rounds", 0, "give up after N rejected rounds, 1..20 (0 = daemon default of 3)")
-	title := fs.String("title", "", "short label for the flow")
-	model := fs.String("model", "", "model override for every step")
-	effort := fs.String("effort", "", "effort level: low|medium|high")
-	// Shared with `queue add` and `agents spawn` on purpose. A flow's tasks
-	// have to route exactly as the same prompt would from either of those,
-	// and the precedence lives in one helper so the TaskOptions.RouteEnabled
-	// bug — an effort pinned without a word about routing being routed
-	// anyway — cannot be reintroduced at a third call site.
-	smartRoute := smartRouteFlags(fs)
-	timeout := fs.Int("timeout", 0, "agent timeout in seconds (0 = daemon default)")
-	backend := fs.String("backend", "", "agent backend: claude, pi or herdr (default: daemon default)")
-	var contextFiles pathListFlag
-	fs.Var(&contextFiles, "context-file", "file to inject into every step's context (repeatable)")
-	var allowedTools idListFlag
-	fs.Var(&allowedTools, "allowed-tools", "restrict every step's agent to these tools (repeatable, or comma-separated)")
-	maxRetries := fs.Int("max-retries", 0, "unsupported: the flow wire contract carries no per-task retry count")
-	reviewerModel := fs.String("reviewer-model", "", "model for the review step only (default: sonnet)")
-	reviewerEffort := fs.String("reviewer-effort", "", "effort for the review step only (default: --effort)")
-	planning := fs.Bool("planning", false, "run a planning phase before round 1, refining the goal before the implementer starts")
-	plannerModel := fs.String("planner-model", "", "model for the planning step only (default: --model)")
-	plannerEffort := fs.String("planner-effort", "", "effort for the planning step only (default: --effort)")
+	run := addFlowRunFlags(fs)
 	bead := addBeadFlags(fs)
 	if code, done := parseArgs(fs, args); done {
 		return code
@@ -87,29 +65,10 @@ func runFlowStart(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --prompt, --jira or --bead is required")
 		return 2
 	}
-	// Rejected rather than ignored, the rule `queue add --file` established:
-	// an operator who passed --max-retries believed a flaky step would be
-	// retried. It would not be. api.FlowStartRequest has no field for it and
-	// queue.TaskOptions has none either, so there is nowhere on the wire for
-	// the number to go — a flow's liveness bound is --timeout and its round
-	// bound is --max-rounds. Kept registered so `flow start --max-retries 2`
-	// says that instead of "flag provided but not defined".
-	if flagTyped(fs, "max-retries") {
-		fmt.Fprintf(os.Stderr, "error: --max-retries (%d) is not supported by flows: no per-task retry count reaches the daemon\n", *maxRetries)
-		fmt.Fprintln(os.Stderr, "hint: bound a step with --timeout and the flow with --max-rounds")
-		return 2
+	if code := run.check(fs); code != 0 {
+		return code
 	}
-
-	base := api.TaskOptions{
-		Model:        *model,
-		Effort:       *effort,
-		Backend:      *backend,
-		TimeoutSecs:  *timeout,
-		ContextFiles: contextFiles,
-		AllowedTools: allowedTools,
-	}
-	work, review := composeFlowOpts(base, *reviewerModel, *reviewerEffort, smartRoute)
-	plan := planOptsFromFlags(base, *plannerModel, *plannerEffort, smartRoute)
+	req := run.request()
 
 	c, err := newClient()
 	if err != nil {
@@ -127,25 +86,12 @@ func runFlowStart(ctx context.Context, args []string) int {
 	if err != nil {
 		return die(err)
 	}
-	flowTitle := *title
-	if flowTitle == "" {
-		flowTitle = issueTitle
+	if req.Title == "" {
+		req.Title = issueTitle
 	}
-
-	f, err := c.FlowStart(tctx, api.FlowStartRequest{
-		Title:          flowTitle,
-		IssueKey:       *jiraKey,
-		BeadID:         *bead.bead,
-		Project:        *bead.project,
-		Goal:           goal,
-		ReviewGoal:     *reviewPrompt,
-		WorkDir:        *workdir,
-		MaxRounds:      *maxRounds,
-		Opts:           work,
-		ReviewOpts:     review,
-		EnablePlanning: *planning,
-		PlanOpts:       plan,
-	})
+	req.IssueKey, req.BeadID, req.Project = *jiraKey, *bead.bead, *bead.project
+	req.Goal, req.WorkDir = goal, *workdir
+	f, err := c.FlowStart(tctx, req)
 	if err != nil {
 		return die(err)
 	}

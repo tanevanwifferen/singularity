@@ -137,6 +137,28 @@ func lastCommitIn(ctx context.Context, repo, revs string, span WorkSpan) (string
 	return "", nil
 }
 
+// newCommitOf is the commit of the work in one repository whose HEAD was
+// before at the start ("" when it had none, or none is known), or "" when
+// HEAD has no commit of the work.
+func newCommitOf(ctx context.Context, repo, before string, span WorkSpan) (string, error) {
+	head, err := headOf(ctx, repo)
+	if err != nil {
+		// A repository that had commits must still be readable.
+		if before != "" || ctx.Err() != nil {
+			return "", err
+		}
+		return "", nil // a repository without commits has nothing to name
+	}
+	revs := head
+	if before != "" {
+		if before == head {
+			return "", nil
+		}
+		revs = before + ".." + head
+	}
+	return lastCommitIn(ctx, repo, revs, span)
+}
+
 // WorkDirCommits describes the commit the work in dir ended at, for a bead's
 // close reason: "commit <hash>" for one repository, else one hash for each
 // repository the work committed to.
@@ -155,23 +177,7 @@ func WorkDirCommits(ctx context.Context, dir string, span WorkSpan) (string, err
 	var made []commitRef
 	for _, repo := range repos {
 		rel := relTo(dir, repo)
-		before := span.Heads[rel]
-		head, err := headOf(ctx, repo)
-		if err != nil {
-			// A repository that had commits must still be readable.
-			if before != "" || ctx.Err() != nil {
-				return "", err
-			}
-			continue // a repository without commits has nothing to name
-		}
-		revs := head
-		if before != "" {
-			if before == head {
-				continue
-			}
-			revs = before + ".." + head
-		}
-		hash, err := lastCommitIn(ctx, repo, revs, span)
+		hash, err := newCommitOf(ctx, repo, span.Heads[rel], span)
 		if err != nil {
 			return "", err
 		}
