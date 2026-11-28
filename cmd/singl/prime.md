@@ -601,7 +601,8 @@ Never: run two flows in one run at the same time; `flow start` or `queue add`
 in a run's worktree; work on a bead outside the graph in a run; implement a
 `needs_decision` bead or guess a decision; close, reopen or reassign a run's
 beads with `beads close/update`; resolve merge conflicts yourself; push or
-deploy (a land pushes only when the project sets `land.push`);
+deploy (a land pushes commits only when the project sets `land.push`; its
+cleanup deletes the run's branch on `origin` if it is there);
 `feature abandon` without the owner's approval.
 
 ```
@@ -711,7 +712,9 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   `feature wait` (no new commit is `flow_failed`). `--update` and `--beads`
   do not go together.
 - `land` lands the run into the **local** default branch of each repo, and
-  pushes only when the project sets `land.push`. One land per project runs at a time: another waits for it,
+  pushes the merge only when the project sets `land.push` (its cleanup's
+  `workflows remove` does delete the run's branch on `origin` when the branch
+  is there; nothing else is pushed). One land per project runs at a time: another waits for it,
   or with `--no-wait` is `CONFLICT`. It refuses (`outcome: refused`, exit
   `1`) a run that is not `ready_to_land` or `land_failed`, a live or
   unsettled flow, a live agent in the workflow, uncommitted changes in a
