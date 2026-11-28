@@ -95,8 +95,22 @@ func fmtFeatureStatus(res *api.FeatureStatus) string {
 			fmt.Fprintf(&out, "%s: %s\n", line.label, strings.Join(line.ids, ", "))
 		}
 	}
+	if l := run.Land; l != nil {
+		fmt.Fprintf(&out, "Last land: %s (step %s, attempt %d)", l.Outcome, l.Phase, l.Attempt)
+		if l.Error != "" {
+			fmt.Fprintf(&out, ": %s", oneLine(l.Error))
+		}
+		out.WriteString("\n")
+	}
+	if run.State == featurerun.StateReadyToLand {
+		fmt.Fprintf(&out, "Next: singl feature land --run %s --dry-run, then singl feature land --run %s\n", run.ID, run.ID)
+	}
 	for _, f := range res.Flows {
-		fmt.Fprintf(&out, "Flow %s: %s, %d round(s), %s", f.ID, f.State, f.Rounds, strings.Join(f.BeadIDs, ", "))
+		beadList := strings.Join(f.BeadIDs, ", ")
+		if len(f.BeadIDs) == 0 {
+			beadList = "update flow"
+		}
+		fmt.Fprintf(&out, "Flow %s: %s, %d round(s), %s", f.ID, f.State, f.Rounds, beadList)
 		if f.CommitTaskID != "" {
 			fmt.Fprintf(&out, " · commit step %s %s", f.CommitTaskID, f.CommitState)
 		}

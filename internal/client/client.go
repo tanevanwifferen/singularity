@@ -261,6 +261,19 @@ func (c *Client) RefreshRepo() error {
 // into result. Non-2xx responses are mapped to a service sentinel via
 // mapError using the Code field.
 func (c *Client) doRequest(ctx context.Context, method, path string, body, result interface{}) error {
+	return c.doRequestWith(ctx, c.httpClient, method, path, body, result)
+}
+
+// postUnbounded is post without the backstop timeout: ctx alone bounds it.
+// It is for a request whose length the daemon's config decides, such as a
+// land that runs the project's check.
+func (c *Client) postUnbounded(ctx context.Context, path string, body, result interface{}) error {
+	hc := *c.httpClient
+	hc.Timeout = 0
+	return c.doRequestWith(ctx, &hc, http.MethodPost, path, body, result)
+}
+
+func (c *Client) doRequestWith(ctx context.Context, hc *http.Client, method, path string, body, result interface{}) error {
 	url := c.serverURL + path
 
 	var bodyReader io.Reader
@@ -281,7 +294,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body, resul
 		req.Header.Set("Authorization", "Bearer "+c.authToken)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return service.ErrCanceled

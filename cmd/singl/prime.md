@@ -498,7 +498,7 @@ command that may prompt is refused without a terminal.
 
 **2d — a feature, as one run.** To build a feature from beads, take one
 target bead (usually an epic). Its feature run holds everything below it, on
-one branch.
+one branch, and lands once.
 
 1. **Read the graph first.** `singl --json beads graph --project P --id T`.
    Check `overlaps` (beads another run holds), `needs_decision` and
@@ -551,10 +551,30 @@ one branch.
      child).
    - Otherwise → `beads create … --deps discovered-from:<bead>`, outside the
      graph.
-8. **Stopped** (a bead failed and nothing else can run): report to the owner
+8. **Land** when `feature status` says `ready_to_land`. First run
+   `feature land --run R --dry-run`, then `feature land --run R`. On
+   `conflict`: run `feature flow --run R --update`, `feature wait`, then land
+   again. On `check_failed`: run an update flow (its goal has the check's
+   output), or, when the failure is a bead's own fault, file a bead for it
+   (as in step 7, a blocker of the target) and give it a flow; then land
+   again. A done bead takes no new flow. On `branch_moved`: someone
+   committed on the run's branch during the land; look at that commit
+   (`git log`) before you land again, which checks and merges it. On
+   `default_moved`, `partial`,
+   `close_failed` or `interrupted`: land again (a land goes on from what is
+   merged). After `partial`, the run takes no bead flow and no abandon; when
+   the next land stops with `conflict` or `check_failed` in a repo that is
+   not merged, the update flow fixes it as above (its goal tells the agent to
+   leave the merged repos alone). A land refuses a commit made in a merged
+   repo after its merge: report that to the owner. When everything is
+   merged and only the close and cleanup are left, a land (and its dry run)
+   also refuses a dirty worktree, as the cleanup removes it: report that to
+   the owner (`--keep-workflow` closes the beads and keeps the workflow). On `refused`: read `reason` (a live flow, a dirty worktree, a
+   bead not done, the main checkout with uncommitted changes) and fix that
+   first, or ask the owner when it is their checkout.
+9. **Stopped** (a bead failed and nothing else can run): report to the owner
    the failed bead, its flow, the last findings and the branch. Do not abandon
-   on your own. At `ready_to_land`, report that to the owner too: **this
-   version has no `feature land`**.
+   on your own.
 
 Never: run two flows in one run at the same time; `flow start` or `queue add`
 in a run's worktree; work on a bead outside the graph in a run; implement a
@@ -572,15 +592,25 @@ singl --json feature flow    --run fr1 --beads x-e1.1,x-e1.2 [--prompt "extra"] 
 # → the flow record, as for `flow start`, with "run_id", "bead_ids", "project" and "warnings"
 singl --json feature wait    --run fr1 [--timeout SECS] [--interval 5]
 # → {"outcome":"idle","run":{..,"state":"active"},"flow":{..},"waiting":[],"next":{"ready":[..],..},"timed_out":false}
+singl --json feature flow    --run fr1 --update [--prompt "extra"]      # an update flow: no beads
 singl --json feature status  --run fr1
 singl --json feature list    [--project proj-x] [--state active,ready_to_land]
+singl --json feature land    --run fr1 [--dry-run] [--keep-workflow] [--no-check] [--no-wait]
+# → {"project":..,"beads_dir":..,"resolved_from":"flag","run":"fr1","state":"landed","dry_run":false,
+#    "outcome":"landed","merge_style":"merge",
+#    "repos":{"api":{"base_ref":"main","update":"merged","update_commit":..,"default_at_update":..,
+#             "merge":{"style":"merge","commit":..,"default_before":..,"feature":..,"merged":true}},
+#             "web":{"base_ref":"main","update":"no_commits"}},
+#    "check":{"command":"make check","exit":0,"duration_secs":212},
+#    "close_order":["x-e1.1","x-e1.2","x-e1"],"closed":[..],"workflow_removed":true,"warnings":[]}
 singl --json feature abandon --run fr1 [--remove-workflow]
 ```
 
 - `start` creates the workflow itself (do not run `workflows create` first). It
   cuts the branch from the **local** default branch of every repo, not from
   origin (a warning says when local is behind); the default name is
-  `feat/<target>-<title>`. It claims every `open` bead of the scope that nobody
+  `feat/<target>-<title>` (or the project's `feature_runs.branch_template`,
+  with `{target}` and `{slug}`). It claims every `open` bead of the scope that nobody
   holds: `in_progress`, assignee `singularity`, metadata `singl.run`,
   `singl.branch`, `singl.state=queued`. `not_claimed` gives the reason for the
   rest (a decision, held by a run or actor, a status that is not `open`, a bd
@@ -591,8 +621,10 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   too, the error names the run that is kept; `abandon` it.
 - `flow` is one adversarial review flow for several beads. The daemon builds
   the goal: each bead (with the owner's answer on each closed decision it
-  needs), what is on the branch already, the beads left for later, the run's
-  house rules (`--rules-file`) and your `--prompt`. Every bead must be `ready`
+  needs), what is on the branch already, the beads left for later, the house
+  rules (the project's `feature_runs.house_rules`, then its
+  `house_rules_file` as the main checkout has it, then the run's
+  `--rules-file`; a later one wins) and your `--prompt`. Every bead must be `ready`
   or `failed`, or need only beads that are done or in `--beads`. **Ready here
   means ready by the graph's rule and by bd's:** a `waits-for` that only one
   of them accepts, a blocked or deferred parent, and the other hold warnings
@@ -622,6 +654,68 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   **after** the continue count as its own: if its work is on the branch
   already and the new rounds add nothing, the beads are `failed` (no new
   commit).
+- `flow --update` is an update flow: no beads. Its agent merges each local
+  default branch into the run's branch without committing, resolves the
+  conflicts by the project's `feature_runs.merge_rules` (generated files:
+  run the generator), and makes the land's check pass; the reviewer reviews
+  that, and the commit step commits the merge. The goal quotes the last
+  land's failure (conflicting files, the end of the check's output). It is
+  allowed while the run is `active`, `waiting`, `stopped`, `ready_to_land` or
+  `land_failed`, and like any flow it ends `idle` or `flow_failed` in
+  `feature wait` (no new commit is `flow_failed`). `--update` and `--beads`
+  do not go together.
+- `land` lands the run into the **local** default branch of each repo and
+  pushes nothing. One land per project runs at a time: another waits for it,
+  or with `--no-wait` is `CONFLICT`. It refuses (`outcome: refused`, exit
+  `1`) a run that is not `ready_to_land` or `land_failed`, a live or
+  unsettled flow, a live agent in the workflow, uncommitted changes in a
+  worktree of the run, a bead of the scope that is not done, an open
+  decision, and a main checkout that has the default branch checked out
+  with uncommitted changes to tracked files. Then: **update** (merge each
+  default branch into the run's branch; a conflict in any repo changes
+  nothing anywhere: `conflict`), **check** (`feature_runs.check`, once, in
+  the workflow dir, bounded by `check_timeout_secs`, default 1800; a non-zero
+  exit is `check_failed` with the last 100 lines; the update merge stays on
+  the branch), **merge** (`feature_runs.land.merge_style`: `merge`, a
+  `--no-ff` merge commit, the default; `squash`; `ff`), **close** (the beads
+  that are done, in dependency order, the target last: closed as
+  `singularity` with the reason `landed in main at <sha> (feature run fr1;
+  bead commits api@...)`, `singl.state=landed`, the label removed) and
+  **cleanup** (`workflows remove`; not with `--keep-workflow`). A repo with
+  no commits on the branch is skipped (`update: no_commits`). The default
+  branch moves only if it is still where the update saw it (else
+  `default_moved`, nothing merged; `partial` when other repos are merged
+  already), and the merge takes the branch at the commit the check ran on
+  (a commit made on it during the land: `branch_moved`, nothing merged).
+  Where the default branch is checked out, that checkout moves with it as a
+  fast-forward: index and files, never over an untracked or ignored file
+  (git refuses, `merge_failed`, nothing moved); where it is not, only the ref
+  moves. The style is the one the project had when the run started.
+  `--no-check` needs `feature_runs.land.allow_skip_check`. `--dry-run`
+  fetches, computes each merge with `git merge-tree`, and says the outcome
+  (`would_land` or `conflict`), the check, the style and the close order; it
+  changes nothing else. Exit `0` only for `landed` and `would_land`. After
+  `partial`, `close_failed` or `interrupted` (the daemon stopped in the
+  middle; a stop after everything is merged is finished by the daemon
+  itself), land again: what is merged stays merged, and the run takes no
+  bead flow and no abandon while part of it is merged; an update flow
+  (`feature flow --update`) fixes a conflict or failed check in the repos
+  left, and changes nothing in the merged ones (a land refuses a commit on
+  the branch of a merged repo after its merge). When everything is merged
+  and only the close and cleanup are left, the land and its dry run also
+  refuse a live agent, a worktree with another branch or a git operation, and
+  (unless this call has `--keep-workflow`, which decides for the retry)
+  uncommitted or untracked files in a worktree; the cleanup that a restarted
+  daemon does on its own keeps the workflow in those cases and says why in
+  `workflow_error`. Every repo is verified before
+  the first default branch moves, so a move during the check merges nothing. A land that does not land
+  leaves the run `land_failed`; `status` shows the last land in `run.land`.
+- The project's `feature_runs` block in `projects.json` (the only place)
+  sets `branch_template`, `check`, `check_timeout_secs`, `land.merge_style`,
+  `land.allow_skip_check`, `house_rules`, `house_rules_file` and
+  `merge_rules`. `land.push`, `land.auto`, `land.hooks`, `land.after_land`,
+  `runtime` and `flow_defaults` are kept but not done by this version; a land
+  warns when they are set. A wrong value is `BAD_REQUEST`.
 - `queue retry` of a run flow's task is `CONFLICT`, with one exception: the
   commit step of an accepted flow, while no other flow of the run is live or
   unwritten and none has started or gone on since. For any other step use
@@ -651,7 +745,7 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   `run.scope_error`; then `beads` is empty, nothing is claimed and no flow
   starts until the edge is fixed. Run states: `active`, `waiting` (for a
   decision, another run or a bead it cannot claim), `stopped`,
-  `ready_to_land`, `abandoned`.
+  `ready_to_land`, `landing`, `land_failed`, `landed`, `abandoned`.
 - `abandon` cancels the live flow (or its commit step) and gives every bead the
   run still holds its prior status and assignee back. A bead with work (done,
   failed or in a flow) keeps `singl.run` and `singl.branch`, gets
@@ -661,7 +755,8 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   does that at once, deleting the branch locally and on origin together with
   uncommitted work (it asks first on a terminal, and does not ask a script).
   Never abandon a run without the user's approval. If a bead cannot be
-  released the command exits `1` and the run stays; run it again.
+  released the command exits `1` and the run stays; run it again. It is
+  refused while the run lands, and when a land merged part of it.
 - While a run lives, `flow start` and `queue add` are refused (`CONFLICT`) with
   a `--workdir` inside its workflow, so is `flow continue` of an older flow
   there, and `--bead` is refused for a bead the run holds.
@@ -736,7 +831,7 @@ singl queue retry  --id <task-id>                   # requeue a failed/cancelled
 singl queue cancel --id <task-id>                   # or --queue <id> for the whole queue
 singl queue pause  --queue <id>                     # stop dispatching new tasks; running ones continue
 singl queue resume --queue <id>
-singl queue remove --queue <id>                     # forget a drained queue + delete its state file
+singl queue remove --queue <id>                     # forget a drained queue + delete its state file (a run flow's queue: refused until the flow's end is written)
 ```
 
 `remove` is refused while any task is still `running`; cancel or wait first.
@@ -1006,7 +1101,7 @@ idempotent for the repos that already cleaned.
 | `forge` | info auth provider | `--repo` |
 | `jira` | search get mine create update comment link ai | `--jql` `--key` `--project` `--type` `--summary` `--desc` `--field` `--value` `--body` `--from` `--to` |
 | `jira ai` | refine stories review | `--key` `--repo` `--focus` `--instruction` `--project` |
-| `feature` | start flow wait status list abandon | `--project` `--repo` `--target` `--branch` `--base-dir` `--rules-file` `--no-overlap` (start) `--run` (all but start, list) `--beads` `--prompt` `--workdir` and the other `flow start` flags except `--jira` `--bead` (flow) `--timeout` `--interval` (wait) `--state` (list) `--remove-workflow` (abandon) |
+| `feature` | start flow wait status list land abandon | `--project` `--repo` `--target` `--branch` `--base-dir` `--rules-file` `--no-overlap` (start) `--run` (all but start, list) `--beads` `--update` `--prompt` `--workdir` and the other `flow start` flags except `--jira` `--bead` (flow) `--timeout` `--interval` (wait) `--state` (list) `--dry-run` `--keep-workflow` `--no-check` `--no-wait` (land) `--remove-workflow` (abandon) |
 | `beads` | list ready show create update close comment dep status install init | `--project` `--repo` `--id` `--status` `--priority` `--label` `--assignee` `--limit` `--title` `--description` `--type` `--labels` `--deps` `--repo-name` `--reason` `--force` `--body` `--on` `--prefix` `--viewer` `--run` (`dep add`, `dep remove`) |
 
 Streaming (blocking) commands: `agents watch`, `agents watch-all`, `agents chat`,

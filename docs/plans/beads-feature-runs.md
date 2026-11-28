@@ -1379,7 +1379,10 @@ Code: `internal/featurerun/readiness.go`, `internal/beads/graph_readings.go`,
     the tree that no flow knows of; `retry-step` and `continue` are the way for
     those. A retry of any other task whose work dir is in a live run's workflow
     is refused. Still not guarded: `agents spawn`, `workflows remove`, and the
-    `--bead` race.
+    `--bead` race. (Added in M4, note 87: `queue remove` of the queue of a
+    run flow is refused, under the run's lock, while that flow is live or its
+    end is not written; before, the end then read as "gone" and the beads
+    were failed although their commit was on the branch.)
 
 **`feature wait` and `abandon`**
 
@@ -1426,3 +1429,279 @@ Code: `internal/featurerun/readiness.go`, `internal/beads/graph_readings.go`,
     older `singl.commits`. A claim made again by the same run keeps what the
     first one saved. Records from M2 have no `prior.metadata` and release as
     before.
+
+### M4: `feature land` (stop mode), update flows, `feature_runs`
+
+Code: `internal/project/feature_config.go` (the config),
+`internal/featurerun/land.go` (the land record and its wire types),
+`internal/git/land.go` (merge-tree, commit-tree, compare-and-swap, the
+fast-forward of a checkout), `internal/service/local/feature_land.go` (lock,
+preconditions, dry run), `feature_land_steps.go` (update, check, merge),
+`feature_land_close.go` (close, cleanup, restart), `feature_update.go`
+(update flows, house rules), `internal/flow/update_goal.go`,
+`cmd/singl/cmd_feature_land.go`. Numbers go on from M3. Git is 2.56.1, bd
+1.3.4.
+
+**Where M4 differs from section 3.6**
+
+69. **A default branch that moved during the land stops it** (outcome
+    `default_moved`), as the M4 task says; it does not go back to step 3. A
+    new `feature land` updates and checks again. Every landing repo is
+    verified (default branch and checked tip) before the first ref moves
+    (note 91), so a move during the check merges nothing; `partial` is left
+    for a repo whose merge fails after another repo moved, or a land after an
+    earlier partial one.
+70. **The merge commit is built without a worktree.** After the update the
+    default branch is an ancestor of the run's branch, so the merge has the
+    branch's tree: `merge` is `git commit-tree <branch>^{tree} -p <default>
+    -p <branch>` (what `git merge --no-ff` makes), `squash` the same with one
+    parent, `ff` is the branch's tip. No temporary detached worktree. git
+    runs no hook for `commit-tree`; the update merge in the run's worktree is
+    a plain `git merge`, with the repo's merge hooks.
+71. **Where the default branch is checked out** (in any worktree of the repo,
+    from `git worktree list`, not only the main checkout), the land checks
+    that HEAD is still the tip the update saw, that no tracked file has a
+    change and that no merge, rebase, cherry-pick, revert or bisect is in
+    progress, and then runs `git merge --ff-only <new commit>` there: ref,
+    index and files move together (with `--no-overwrite-ignore`). An
+    untracked or ignored file is allowed, but git refuses to overwrite one
+    (`merge_failed`, nothing moved, the file stays). Without that flag `git
+    merge` overwrites an ignored file that the merge brings in, such as a
+    local `.env` that the branch force-added (seen in review, round 2).
+    A change to a tracked file there is a precondition refusal, checked before
+    the land starts and again at the merge. Where the default branch is not
+    checked out, only the ref moves: `git update-ref <ref> <new> <old>`. A
+    commit made in that checkout between the check and the fast-forward makes
+    the fast-forward fail (seen); a reset to an older commit in that moment is
+    not seen.
+72. **Conflicts are found before anything changes.** The update first
+    computes each repo's merge with `git merge-tree --write-tree`; a conflict
+    in any repo stops the land with nothing changed in any repo (section 3.6
+    merges and then aborts). The merge in the worktree merges the commit that
+    was inspected (`default_at_update`), and the compare-and-swap is against
+    that commit. A merge that still fails is aborted.
+73. **Outcomes beyond section 3.6:** `default_moved` (note 69),
+    `branch_moved` (note 90),
+    `close_failed` (everything merged, bd refused a close) and `interrupted`
+    (the daemon stopped before anything was merged). `hook_failed` is M5. A
+    refused land is an answer (`outcome: refused`, exit `1`), not an error,
+    and changes nothing, not even the land record. The answer's `run` is the
+    run ID, as in the section 3.6 example, with `state` beside it.
+74. **More preconditions:** every bead of the scope is closed, done on the
+    branch or landed (a stored `done_on_branch` target stays done when a bead
+    joins, so the target alone is not enough); each worktree has the run's
+    branch checked out with no operation in progress; each repo has its local
+    default branch; no agent of the engine works in the workflow (any agent,
+    not only the run's flows).
+75. **Fetch:** where a repo has an origin, the land fetches
+    `origin/<default>` (one minute at most) and warns when that fails or when
+    the local default branch is behind it. It lands into the local branch all
+    the same and pushes nothing (open question 2).
+76. **Check:** `sh -c <check>` in the workflow dir, with the daemon's
+    environment, in a process group of its own that is killed at
+    `check_timeout_secs` (default 1800). The last 100 lines are kept on a
+    failure. With no `check` configured there is no check step, and a
+    warning. **Not done: `--dry-run --check`** (hooks and check in a temporary
+    worktree); a dry run names the check it would run.
+77. **Repos with no commits** on the run's branch (the branch is in the
+    default branch) are `update: no_commits` and skipped. A run with no
+    commits in any repo lands with no merge and closes its beads.
+78. **The land lock** is a channel of one per project handle, in memory. A
+    waiting land gives up when its caller goes; once it has the lock, a land
+    goes on whether or not the caller waits. The CLI's request has no
+    backstop timeout (the check may take longer than the client's ten
+    minutes); an interrupt stops only the waiting. "In the run record" is the
+    state `landing` with the land record (note 82).
+79. **Close:** the beads done on the branch and the target (an epic target
+    by derivation, also when it was closed meanwhile), needed beads first:
+    `blocks`, `conditional-blocks` and `waits-for` from the bead to what it
+    needs, and children before their parent (bd 1.3.4 refuses to close a
+    bead with an open blocker and a parent with open children); ties by ID,
+    the target last. bd's close has no label flag, so the land closes first
+    and then writes `singl.state=landed` and removes `singl:on-branch` with a
+    guarded update on the closed bead (bd 1.3.4 allows that; a second close
+    exits `0` and keeps the first reason). A failed mark is a warning. A bead
+    that the run no longer holds and that is not closed is left, with a
+    warning. The reason names each merged repo when the project has several:
+    `landed in api main at <sha>, web main at <sha> (feature run fr1; bead
+    commits api@<sha>)`.
+80. **Cleanup** is `workflows remove` (section 3.6, step 10), which also
+    deletes the branch on origin when it is there; the run's branch is
+    normally never pushed. A failed removal leaves the run `landed` with
+    `workflow_error`; the CLI warns on stderr and exits `0`.
+81. **After `partial` or `close_failed`**, a new land keeps what is merged: a
+    merged repo is copied from the last land record and neither updated nor
+    merged again; a land whose repos are all merged goes on with the close.
+    While part of the run is merged (in any state until it is landed), it
+    takes no bead flow and no abandon, which would give the beads back
+    although their work is merged; it takes an update flow while some repo
+    is left to merge (note 92). Abandon is also refused while a land runs.
+    The close and the cleanup only go on when the workflow holds no work
+    made after the merge (note 94).
+82. **A daemon that stops in the middle of a land:** the record is saved
+    before each step that changes git or bd (the commit a merge will move the
+    default branch to is saved before the ref moves). The sweep finds a run
+    that is `landing` and that this daemon does not land, takes the project's
+    land lock, and reads git: an update merge that was cut off is aborted (or
+    kept, when its commit was made); a default branch that has the recorded
+    commit (is at it, or went on after it) counts as merged. When everything is merged, the daemon finishes
+    the close and the cleanup itself (resume). Otherwise the run is
+    `land_failed`: `partial` when a repo is merged, else `interrupted`, with
+    nothing merged (a clean stop). `feature land` does the same when it finds
+    such a run.
+83. **Before the update commits, `last_flow` becomes `land`** (note 67).
+
+**Update flows and the config**
+
+84. **`feature flow --update`** starts a run flow with no `bead_ids` (not
+    with `--beads`). It is allowed while the run is `active`, `waiting`,
+    `stopped`, `ready_to_land` or `land_failed`, also with part of it merged
+    while some repo is left (note 92). Its goal (`UpdateGoal`) tells the agent to run `git merge
+    --no-ff --no-commit <default>` in each worktree that lacks the default
+    branch, to resolve the conflicts by `merge_rules` (generators for
+    generated files), not to commit, and to make the check pass; it quotes
+    the last land's failure (files, the end of the check's output), and has
+    the house rules and `--prompt`. The reviewer has no `beads` field to
+    fill. The commit step commits the merge. Its end is `marked` when the
+    commit step made a new commit, else `failed` ("no new commit"), so
+    `feature wait` says `idle` or `flow_failed`. It sets a `land_failed` run
+    `active`, and the sync then gives the graph's state (`ready_to_land` when
+    the target is done). **§7.1 step 8's "fix flow for the beads the
+    failure points to" is not possible**: a done bead takes no flow (M3).
+    prime.md says: an update flow, or a new bead that blocks the target,
+    with a flow of its own. prime.md now has the land as step 8 of 2d, and
+    SKILL.md the `feature land` of section 7.2 (note 66).
+85. **`feature_runs`** is a key of the project in `projects.json` only
+    (open question 6). It is read when it is used (the loader sees an edit),
+    and checked then: a wrong `land.merge_style`, a `land.base` other than
+    `local`, an unknown placeholder in `branch_template` or a negative
+    timeout is `BAD_REQUEST`. A run copies `merge_style` at its start (the
+    record's `settings`, shown in `status`); a run from before M4 has none
+    and lands with the project's style at land time. `check`,
+    `check_timeout_secs`, `allow_skip_check`, the house rules and the merge
+    rules are read when used. `branch_template` knows `{target}` and
+    `{slug}`; an empty slug takes the separator before it away. The keys of
+    M5 (`land.push`, `land.auto`, `land.hooks`) and `land.after_land`,
+    `runtime` and `flow_defaults` are kept when projects.json is rewritten,
+    but not acted on; a land warns when one is set. `after_land` is in
+    neither milestone's list, so it waits for M5.
+86. **House rules** (note 54 left them to M4): the project's
+    `house_rules`, then `house_rules_file`, then the run's `--rules-file`,
+    then `--prompt`, in the goal of every bead flow and update flow (every
+    prompt of a flow carries its goal). A relative `house_rules_file` is read
+    from the main checkouts, at the place that the workflow dir stands for:
+    a worktree's place in the workflow dir is taken off its repo's main path
+    (for repos `x/api` and `x/web`, the directory `x`; `api/docs/RULES.md` is
+    then the main checkout of api). A file that is missing or over 256 KiB
+    is left out, with a warning on `feature flow`.
+
+**The two M3 review findings**
+
+87. (b) `queue remove` (note 62, corrected in place).
+88. (a) Every call of the stateful fake bd runs the test binary again, and a
+    binary built with `-race` sleeps one second at exit. `NewStateful` now
+    sets `GORACE=atexit_sleep_ms=0` for those runs. Two flow tests took 70.9 s
+    under `-race` before and 18.1 s after. With M4's tests, `go test -race
+    ./cmd/singl/` takes 506 s on this host with the real-bd tests (they run
+    bd itself, so this does not speed them up), and 365 s with `-short`. A fake
+    bd call still costs about 180 ms under `-race`: the race runtime alone
+    starts in about 12 ms, the rest is the package init of the large test
+    binary. A small separate fake bd binary, built once per test run, would
+    remove most of it; it is not done (it needs `go build` from a test and a
+    place for the binary that is removed after the run). Instead the CI job
+    runs `go test -race -timeout 30m` (review, round 2). In review round 3
+    the small binary was built after all (note 93).
+
+**Review, round 2**
+
+90. **The merge lands the commit the check ran on, or nothing.** Before the
+    check (also with no check), the land records each landing repo's branch
+    tip as `checked`; the merge refuses a branch that is somewhere else
+    (outcome `branch_moved`, nothing merged; `partial` when another repo is
+    merged already). A commit made in the worktree during the check (by a
+    person, a stray process or the check itself) would else land unchecked,
+    with no bead for it. A new land updates, checks and merges what the
+    branch has then.
+
+**Review, round 3**
+
+91. **Every repo is verified before the first ref moves.** The merge step
+    first checks, for each landing repo that is not merged, that its default
+    branch is still at `default_at_update` and the run's branch at `checked`
+    (and contains the default branch); only then does it build and move the
+    refs one by one, each with its own compare-and-swap. A default branch
+    that moves during the check (the long step) now stops the land with
+    nothing merged (`default_moved`), not `partial`. A move in the
+    milliseconds between the verification and the last ref, or a merge that
+    git refuses in a later repo (an ignored file in its checkout), can still
+    leave a land `partial`.
+92. **A partial land can be fixed.** Before, a run with a repo merged took
+    no flow at all, so a conflict or a failed check in a repo left to merge
+    (the remaining default branch got a conflicting commit) looped: the
+    reason said "run an update flow", which was refused, and a new land gave
+    the same conflict. Now:
+    - `feature flow --update` (and `flow continue`, `flow retry-step` and
+      the commit-step retry of an update flow) is allowed while some repo is
+      left to merge. Its goal lists the merged repos as "merged by an
+      earlier land of this run. Change nothing in this worktree"; the
+      others as before. When every repo is merged, no flow runs (only the
+      close is left).
+    - A bead flow and abandon stay refused while part of the run is merged,
+      in every state up to `landed` (before: only in `land_failed`; an
+      update flow moves the run to `ready_to_land`).
+    - A land (and the dry run) refuses when the run's branch in a merged
+      repo is not at the commit that was merged (`merge.feature`): a land
+      merges a repo once, so those commits would be lost. The reason names
+      the commits (`git log`) and how to take them off (`git reset --keep`).
+    - The reasons of `conflict` and `check_failed` say which repos an
+      earlier land merged and that they stay merged.
+    The manual way also works: the owner merges the default branch into the
+    run's branch in the remaining worktree, commits, and lands again.
+93. **The fake bd is a small binary** (`internal/beads/beadstest/fakebd`).
+    `NewStateful` builds it once per test process with `go build`, without
+    `-race`, into a temp dir that `beadstest.Main` (the TestMain of
+    cmd/singl) removes after the tests. When it cannot be built, the test
+    binary serves bd as before (with `GORACE=atexit_sleep_ms=0`). `go test
+    -race -count=1 ./cmd/singl/` now takes 252 s on this host, real-bd tests
+    included (was 491–506 s). The build costs about 12 s once per process
+    when the build cache is cold for it.
+94. **A cleanup removes no work made after the merge.** The cleanup
+    force-removes the worktrees and the branch (`git worktree remove
+    --force`, `branch -D`). A run can wait in `land_failed` (`close_failed`,
+    or `interrupted` after everything was merged) for a long time, and a
+    person can commit or edit in its worktrees meanwhile. Before, a land that
+    went on with the close (note 81) checked only for a live flow and an
+    abandon, and the dry run answered `would_land`. Now one guard
+    (`cleanupRefusal`) gives the reason, or none:
+    - the run's branch in a merged repo is not at `merge.feature` (note 92),
+      or in a repo with nothing to land it has commits that its default
+      branch has not;
+    - unless the workflow is kept: a live agent in the workflow; a worktree
+      with another branch (or a detached HEAD) or a git operation in
+      progress; uncommitted changes, tracked or untracked (ignored files are
+      not looked at, as for the precondition of a new land). A worktree that
+      is gone has nothing left to lose and passes.
+    A land that goes on with the close, and its dry run, refuse with that
+    reason (`refused`, nothing closed). The `--keep-workflow` of this call
+    decides, as it does for a new land (before, the flag of the earlier land
+    was kept). The cleanup step itself runs the same guard before it removes
+    anything, so a cleanup that the daemon does on its own after a restart
+    (note 82), or the cleanup of a new land, keeps the workflow and puts the
+    reason in `workflow_error` (the run is `landed`: the merge and the closes
+    are done). A file that the check command leaves untracked in a worktree
+    therefore keeps the workflow too, with that reason; the owner removes
+    it with `singl workflows remove` when nothing in it is needed.
+
+**For M5**
+
+89. Pre-land hooks go between the update and the check (`landSteps` has the
+    steps in a list; a `hook` phase and the outcome `hook_failed` fit there),
+    with `SINGL_BASE_COMMIT` = `default_at_update` and the merge base from
+    the record. `land.auto` can call the same land from the sweep when a run
+    becomes `ready_to_land`, under the same lock. `land.push` goes after the
+    merge, per repo, before the close; a land that stopped after a push must
+    then be resumable like one after the merge. The runtime env must reach
+    the check command (today: the daemon's environment). `exclusive` checks
+    need a lock beside the land lock (the land lock already serializes the
+    checks of one project's lands).
+

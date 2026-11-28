@@ -54,11 +54,14 @@ func (s *Server) handleFeatureFlow(w http.ResponseWriter, r *http.Request) {
 	if !s.beadsPost(w, r, &req, &req.BeadsTarget) || !s.requireRun(w, req.Run) {
 		return
 	}
-	if len(req.Beads) == 0 {
+	switch {
+	case req.Update && len(req.Beads) > 0:
+		s.writeCoded(w, api.ErrCodeBadRequest, "an update flow has no beads")
+		return
+	case !req.Update && len(req.Beads) == 0:
 		s.writeCoded(w, api.ErrCodeBadRequest, "beads required")
 		return
-	}
-	if !s.requireBeadIDs(w, req.Beads...) {
+	case !req.Update && !s.requireBeadIDs(w, req.Beads...):
 		return
 	}
 	// An empty work_dir stays empty: it means the run's workflow dir.
@@ -69,6 +72,11 @@ func (s *Server) handleFeatureFlow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Flow.WorkDir = cleaned
+	}
+	if req.Update {
+		res, err := s.Services.Feature.UpdateFlow(r.Context(), req.BeadsTarget, req.Run, req.Flow)
+		s.beadsReply(w, res, err)
+		return
 	}
 	res, err := s.Services.Feature.Flow(r.Context(), req.BeadsTarget, req.Run, req.Beads, req.Flow)
 	s.beadsReply(w, res, err)
@@ -102,5 +110,16 @@ func (s *Server) handleFeatureAbandon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.Services.Feature.Abandon(r.Context(), req.BeadsTarget, req.Run, req.RemoveWorkflow)
+	s.beadsReply(w, res, err)
+}
+
+// handleFeatureLand handles POST /api/feature/land. It returns when the land
+// has ended, which takes as long as the project's check.
+func (s *Server) handleFeatureLand(w http.ResponseWriter, r *http.Request) {
+	var req api.FeatureLandRequest
+	if !s.beadsPost(w, r, &req, &req.BeadsTarget) || !s.requireRun(w, req.Run) {
+		return
+	}
+	res, err := s.Services.Feature.Land(r.Context(), req.BeadsTarget, req.Run, req.Options)
 	s.beadsReply(w, res, err)
 }

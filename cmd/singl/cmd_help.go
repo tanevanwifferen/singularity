@@ -82,14 +82,16 @@ claims those beads: in_progress, assigned to singularity.
 
 The run is built by flows, one at a time, each for one or more beads. A bead
 that a flow finished is "done on the branch": it stays in_progress in bd, with
-the label singl:on-branch, and counts as done for the rest of the run. This
-version has no "feature land".
+the label singl:on-branch, and counts as done for the rest of the run. When
+the target is done, the run is ready_to_land, and "feature land" merges it
+into the local default branch of each repo and closes its beads.
 
 Verbs:
   start    --target <bead> (--project <handle> | --repo <path>)
            [--branch B] [--base-dir DIR] [--rules-file PATH] [--no-overlap]
            Creates the workflow, cut from the LOCAL default branch of every
-           repo (default branch name: feat/<target>-<title>), and claims every
+           repo (default branch name: the project's feature_runs.branch_template,
+           else feat/<target>-<title>), and claims every
            open bead of the scope that nobody holds. Not claimed, and listed
            with the reason: decision beads, beads that another run or actor
            holds, beads whose status is not open, and bd records that are no
@@ -120,7 +122,46 @@ Verbs:
            another flow has worked since, only commits made after that count.
            Of a run flow's tasks, "queue retry" takes only the commit step of
            an accepted flow, and only until another flow of the run starts or
-           goes on.
+           goes on. "queue remove" of a run flow's queue waits until the
+           flow's end is written.
+  flow     --run <id> --update [--prompt <extra>] [flags of "flow start"]
+           An update flow: no beads. Its agent merges the local default
+           branch into the run's branch (not committed), resolves conflicts
+           by the project's feature_runs.merge_rules, and makes the land check
+           pass; the reviewer reviews that, and the commit step commits the
+           merge. The goal quotes the last land's failure. Allowed while the
+           run is active, waiting, stopped, ready_to_land or land_failed.
+  land     --run <id> [--dry-run] [--keep-workflow] [--no-check] [--no-wait]
+           Lands a ready_to_land run (or retries a land_failed one), one land
+           per project at a time (another waits; --no-wait: CONFLICT). Steps:
+           preconditions (no live flow or agent in the workflow, clean
+           worktrees, every bead of the scope done, no open decision);
+           update (each local default branch merged into the run's branch;
+           a conflict anywhere changes nothing anywhere); check (the
+           project's feature_runs.check, in the workflow dir); merge into
+           each LOCAL default branch, by land.merge_style: merge (a --no-ff
+           merge commit, the default), squash or ff. The default branch moves
+           only if it did not move since the update, and only to the commit
+           of the branch that the check ran on; where it is checked out, that
+           checkout must have no changes to tracked files, and its files move
+           with it (a fast-forward that never overwrites an untracked or
+           ignored file). Then the beads close in dependency order, the
+           target last, and the workflow is removed (not with
+           --keep-workflow). Nothing is pushed. A repo with no commits on the
+           branch is skipped. --dry-run computes the merges with git
+           merge-tree and changes nothing but a fetch. --no-check needs
+           feature_runs.land.allow_skip_check. Exit 0 for outcome landed or
+           would_land; 1 for refused, conflict, check_failed, merge_failed,
+           default_moved, branch_moved, partial, close_failed or interrupted
+           (run it again after the fix: a land goes on from what is merged).
+           Each repo is verified before the first default branch moves. While
+           part of a run is merged it takes no bead flow and no abandon; a
+           conflict or failed check in the repos left is fixed with
+           'feature flow --update', which leaves the merged repos alone.
+           When all is merged and only the close and cleanup are left, a
+           land refuses commits made on the branch after the merge and,
+           without this call's --keep-workflow, a dirty worktree: the
+           cleanup force-removes the worktrees and the branch.
   wait     --run <id> [--timeout SECS] [--interval SECS]
            Blocks until the run's current flow (the live one, else the one
            that worked last) has ended and its beads are marked. Exit 0 idle;
@@ -145,6 +186,14 @@ Verbs:
 
 While a run lives, "flow start" and "queue add" are refused (CONFLICT) with a
 --workdir inside its workflow, and --bead is refused for a bead it holds.
+
+Configuration: the project's "feature_runs" block in projects.json (only
+there): branch_template ({target}, {slug}), check, check_timeout_secs
+(1800), land.merge_style, land.allow_skip_check, house_rules,
+house_rules_file (read from the main checkout) and merge_rules. House rules
+go into every goal of the run's flows: the project's, the file, then the
+run's --rules-file. land.push, land.auto, land.hooks, land.after_land,
+runtime and flow_defaults are not done by this version (a land warns).
 
 start needs --project or --repo; the other verbs take them only as a check.
 No feature verb uses the cwd, SINGL_REPO or .singl.json. Every verb accepts

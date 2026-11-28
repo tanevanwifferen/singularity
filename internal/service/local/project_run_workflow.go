@@ -13,6 +13,23 @@ import (
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
 
+// featureRuns is the project's feature_runs config, as projects.json has it
+// now. A config with a wrong value is ErrInvalidRequest.
+func (s *localProjectService) featureRuns(handle service.ProjectHandle) (project.FeatureRunsConfig, error) {
+	if s == nil || s.loader == nil {
+		return project.FeatureRunsConfig{}, service.ErrUnavailable
+	}
+	key, err := s.keyForHandle(handle)
+	if err != nil {
+		return project.FeatureRunsConfig{}, err
+	}
+	cfg, err := s.loader.FeatureRuns(key)
+	if err != nil {
+		return project.FeatureRunsConfig{}, invalidBeads("%v", err)
+	}
+	return cfg, nil
+}
+
 // createRunWorkflow creates a run's workflow. Unlike CreateWorkflow it keeps
 // no partial result: when a repo fails, everything is undone.
 func (s *localProjectService) createRunWorkflow(handle service.ProjectHandle,

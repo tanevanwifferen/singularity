@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,8 +19,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	beadstest.ServeStateful()
-	os.Exit(m.Run())
+	beadstest.Main(m)
 }
 
 type featureHarness struct {

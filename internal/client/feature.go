@@ -60,3 +60,13 @@ func (c *Client) FeatureAbandon(ctx context.Context, req api.FeatureAbandonReque
 	}
 	return &res, nil
 }
+
+// FeatureLand calls Feature.Land. A land runs the project's check, which may
+// take as long as its timeout, so the caller's ctx alone bounds the wait.
+func (c *Client) FeatureLand(ctx context.Context, req api.FeatureLandRequest) (*api.FeatureLandResult, error) {
+	var res api.FeatureLandResult
+	if err := c.postUnbounded(ctx, "/api/feature/land", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}

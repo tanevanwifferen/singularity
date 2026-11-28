@@ -273,6 +273,9 @@ func (s *localFeatureService) followScope(ctx context.Context, run *featurerun.R
 // SweepFeatureRuns syncs every run that has not ended. The daemon calls it
 // on a timer.
 func (s *localFeatureService) SweepFeatureRuns(ctx context.Context) {
+	// A land that a stopped daemon left is ended, or finished when all is
+	// merged, before the run is looked at.
+	s.recoverLands(context.WithoutCancel(ctx))
 	for _, listed := range s.runs.List() {
 		if ctx.Err() != nil {
 			return

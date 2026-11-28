@@ -20,6 +20,7 @@ const (
 	MetaStateDoneOnBranch = GraphDoneOnBranch
 	MetaStateFailed       = GraphFailed
 	MetaStateAbandoned    = metaStateAbandoned
+	MetaStateLanded       = metaStateLanded
 )
 
 // LabelOnBranch marks a bead that is done on a run's branch (plan section 2.6).

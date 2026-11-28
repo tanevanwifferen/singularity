@@ -23,6 +23,10 @@ type (
 	FeatureRunState = featurerun.State
 	// FeatureProgress is what `feature wait` polls.
 	FeatureProgress = featurerun.ProgressResult
+	// FeatureLandOptions is what `feature land` takes.
+	FeatureLandOptions = featurerun.LandOptions
+	// FeatureLandResult is the answer to `feature land`.
+	FeatureLandResult = featurerun.LandResult
 )
 
 // FeatureFlowResult is the answer to `feature flow`: the flow as recorded,
@@ -62,6 +66,19 @@ type FeatureService interface {
 	// work, or a bead is not ready.
 	Flow(ctx context.Context, target BeadsTarget, runID string, beadIDs []string,
 		req FlowStartRequest) (*FeatureFlowResult, error)
+
+	// UpdateFlow starts an update flow of the run (plan section 6b): one
+	// flow with no beads that brings the default branch into the run's
+	// branch, resolves conflicts with the project's merge rules, and makes
+	// the check pass. In req, Goal is the extra instructions.
+	UpdateFlow(ctx context.Context, target BeadsTarget, runID string, req FlowStartRequest) (*FeatureFlowResult, error)
+
+	// Land lands the run (plan section 3.6): update, check, merge into each
+	// local default branch, close the beads, remove the workflow. A land
+	// that does not land is an answer with its outcome, not an error. One
+	// land per project runs at a time: another waits, or with NoWait is
+	// ErrConflict. DryRun changes nothing but a fetch.
+	Land(ctx context.Context, target BeadsTarget, runID string, opts FeatureLandOptions) (*FeatureLandResult, error)
 
 	// Progress says whether the current flow of the run has ended and its
 	// outcome is written, or what is awaited.

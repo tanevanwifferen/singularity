@@ -20,16 +20,23 @@ import (
 // maxSlug bounds the title part of a default branch name.
 const maxSlug = 40
 
-// defaultRunBranch is the built-in branch_template, feat/{target}-{slug}.
-func defaultRunBranch(target, title string) string {
+// runBranch is the branch of a run by the project's branch_template, or the
+// built-in feat/{target}-{slug}. {slug} is the target's title, cut at 40
+// characters; where it is empty, the "-" or "/" before it goes too.
+func runBranch(template, target, title string) string {
+	if template == "" {
+		template = project.DefaultBranchTemplate
+	}
 	slug := project.SlugifyForPath(title)
 	if len(slug) > maxSlug {
 		slug = strings.TrimRight(slug[:maxSlug], "-")
 	}
 	if slug == "" {
-		return "feat/" + target
+		for _, sep := range []string{"-{slug}", "_{slug}", "/{slug}", "{slug}"} {
+			template = strings.ReplaceAll(template, sep, "")
+		}
 	}
-	return "feat/" + target + "-" + slug
+	return strings.NewReplacer("{target}", target, "{slug}", slug).Replace(template)
 }
 
 func checkBranchName(branch string) error {
@@ -75,9 +82,13 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 	if err := s.checkStart(ws.BeadsDir, graph, index[opts.Target], opts); err != nil {
 		return nil, err
 	}
+	cfg, err := s.proj.featureRuns(service.ProjectHandle(res.Project))
+	if err != nil {
+		return nil, err
+	}
 	branch := opts.Branch
 	if branch == "" {
-		branch = defaultRunBranch(opts.Target, index[opts.Target].Title)
+		branch = runBranch(cfg.BranchTemplate, opts.Target, index[opts.Target].Title)
 	}
 	if err := checkBranchName(branch); err != nil {
 		return nil, err
@@ -89,6 +100,7 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 		return nil, err
 	}
 	run := s.newRun(res.Project, ws.BeadsDir, wf, graph, opts)
+	run.Settings = &featurerun.Settings{MergeStyle: cfg.MergeStyle()}
 	if err := s.runs.Put(run); err != nil {
 		s.runs.Delete(run.ID)
 		return nil, errors.Join(err, s.proj.discardWorkflow(handle, wf))

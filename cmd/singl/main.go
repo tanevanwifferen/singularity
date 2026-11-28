@@ -138,7 +138,7 @@ Commands:
   forge      info | auth | provider
   jira       search | get | mine | create | update | comment | link | ai
   beads      list | ready | show | graph | create | update | close | comment | dep | status | install | init   (pass --project)
-  feature    start | flow | wait | status | list | abandon   (feature runs: one bead and all it needs, on one workflow; pass --project)
+  feature    start | flow | wait | status | list | land | abandon   (feature runs: one bead and all it needs, on one workflow; pass --project)
 `)
 }
 

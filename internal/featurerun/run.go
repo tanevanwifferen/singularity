@@ -168,6 +168,11 @@ type Run struct {
 	ScopeLog  []ScopeChange       `json:"scope_log"`
 	// Rules is the run-level house rules text.
 	Rules string `json:"rules,omitempty"`
+	// Settings are copied from the project's config at the start; a run
+	// from before they existed has none.
+	Settings *Settings `json:"settings,omitempty"`
+	// Land is the last land of the run.
+	Land *Land `json:"land,omitempty"`
 	// ScopeError is why the scope cannot be computed, such as a cycle.
 	ScopeError string `json:"scope_error,omitempty"`
 	// Releasing is set while an abandon, or the undo of a failed start, has

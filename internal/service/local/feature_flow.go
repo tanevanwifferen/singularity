@@ -38,14 +38,17 @@ func flowBeads(ids []string) ([]string, error) {
 	return out, nil
 }
 
-// working refuses a flow on a run that takes none.
-func working(run *featurerun.Run) error {
+// working refuses a flow on a run that takes none. update says that the flow
+// is an update flow (it has no beads).
+func working(run *featurerun.Run, update bool) error {
 	switch {
 	case run.State.Terminal(), run.State == featurerun.StateLanding:
 		return conflictf("feature run %s is %s: it takes no flow", run.ID, run.State)
 	case run.Releasing:
 		return conflictf("feature run %s is being abandoned: finish that with `singl feature abandon --run %s`",
 			run.ID, run.ID)
+	case landMergedNote(run, update) != "":
+		return conflictf("%s", landMergedNote(run, update))
 	}
 	return nil
 }
@@ -70,7 +73,7 @@ func (s *localFeatureService) Flow(ctx context.Context, target service.BeadsTarg
 	}
 	var out *service.FeatureFlowResult
 	err = s.withRun(target, runID, func(run *featurerun.Run) error {
-		if err := working(run); err != nil {
+		if err := working(run, false); err != nil {
 			return err
 		}
 		if err := s.busy(run, ""); err != nil {
@@ -123,8 +126,13 @@ func (s *localFeatureService) startRunFlow(ctx context.Context, run *featurerun.
 			req.WorkDir, run.ID, run.WorkflowDir)
 	}
 
+	cfg, err := s.proj.featureRuns(service.ProjectHandle(run.Project))
+	if err != nil {
+		return nil, err
+	}
+	rules, ruleWarnings := houseRules(run, cfg)
 	spec := flow.RunGoalSpec{RunID: run.ID, Branch: run.Branch, Target: run.Target,
-		Rules: run.Rules, Extra: req.Goal, Dirty: dirtyRepos(ctx, run)}
+		Rules: rules, Extra: req.Goal, Dirty: dirtyRepos(ctx, run)}
 	if target := index[run.Target]; target != nil {
 		spec.TargetTitle = target.Title
 	}
@@ -166,7 +174,8 @@ func (s *localFeatureService) startRunFlow(ctx context.Context, run *featurerun.
 			log.Printf("feature runs: %s: %v", run.ID, err)
 		}
 	}
-	out := &service.FeatureFlowResult{Project: run.Project, BeadsDir: run.BeadsDir, Flow: f, Warnings: []string{}}
+	out := &service.FeatureFlowResult{Project: run.Project, BeadsDir: run.BeadsDir, Flow: f,
+		Warnings: append([]string{}, ruleWarnings...)}
 	if len(spec.Dirty) > 0 {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("the tree has uncommitted changes in %s from earlier work: "+
 			"the commit step of flow %s commits whatever is in it", strings.Join(spec.Dirty, ", "), f.ID))
@@ -291,7 +300,7 @@ func (s *localFeatureService) reviveRunFlow(ctx context.Context, f service.Flow,
 	}
 	var out *service.Flow
 	err := s.withRun(service.BeadsTarget{}, f.RunID, func(run *featurerun.Run) error {
-		if err := working(run); err != nil {
+		if err := working(run, len(f.BeadIDs) == 0); err != nil {
 			return err
 		}
 		if err := s.busy(run, f.ID); err != nil {

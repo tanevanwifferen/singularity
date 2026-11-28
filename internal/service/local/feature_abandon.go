@@ -106,6 +106,14 @@ func (s *localFeatureService) Abandon(ctx context.Context, target service.BeadsT
 		if run.State.Terminal() {
 			return conflictf("feature run %s is %s already", run.ID, run.State)
 		}
+		if _, now := s.landing.Load(run.ID); now {
+			return conflictf("feature run %s is landing now; wait for the land to end", run.ID)
+		}
+		if run.Land != nil && run.Land.AnyMerged() {
+			return conflictf("feature run %s is merged into a default branch in part, and an abandon would give "+
+				"its beads back although their work is merged: land again to finish (singl feature land --run %s)",
+				run.ID, run.ID)
+		}
 		ctx := context.WithoutCancel(ctx)
 		// First, so that no agent works on a bead that is given back.
 		if err := s.stopFlows(run); err != nil {

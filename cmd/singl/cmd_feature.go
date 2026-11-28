@@ -38,6 +38,8 @@ func cmdFeature(ctx context.Context, verb string, args []string) int {
 		return runFeatureList(ctx, args)
 	case "abandon":
 		return runFeatureAbandon(ctx, args)
+	case "land":
+		return runFeatureLand(ctx, args)
 	default:
 		return nounHelp("feature", verb)
 	}

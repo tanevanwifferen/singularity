@@ -198,7 +198,7 @@ func (s *localQueueService) RemoveQueue(ctx context.Context, queueID string) err
 	if s.mgr == nil {
 		return service.ErrUnavailable
 	}
-	return mapQueueErr(s.mgr.RemoveQueue(queueID))
+	return s.feature.removeQueue(queueID, func() error { return mapQueueErr(s.mgr.RemoveQueue(queueID)) })
 }
 
 // mapQueueErr translates the queue package's sentinels into the service

@@ -33,3 +33,13 @@ func (featureStub) Progress(context.Context, service.BeadsTarget, string) (*serv
 func (featureStub) Abandon(context.Context, service.BeadsTarget, string, bool) (*service.FeatureAbandonResult, error) {
 	return nil, unavail()
 }
+
+func (featureStub) UpdateFlow(context.Context, service.BeadsTarget, string,
+	service.FlowStartRequest) (*service.FeatureFlowResult, error) {
+	return nil, unavail()
+}
+
+func (featureStub) Land(context.Context, service.BeadsTarget, string,
+	service.FeatureLandOptions) (*service.FeatureLandResult, error) {
+	return nil, unavail()
+}

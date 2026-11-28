@@ -27,8 +27,11 @@ type Info struct {
 	WorkflowDir  string          `json:"workflow_dir"`
 	Slot         *int            `json:"slot"`
 	Base         map[string]Base `json:"base"`
+	Settings     *Settings       `json:"settings,omitempty"`
 	ScopeError   string          `json:"scope_error,omitempty"`
 	ReleaseError string          `json:"release_error,omitempty"`
+	// Land is the last land of the run.
+	Land *Land `json:"land,omitempty"`
 	// DefaultMoved counts, per repo, the commits of the default branch that
 	// the run's branch does not have. Only `feature status` sets it.
 	DefaultMoved map[string]int `json:"default_moved,omitempty"`
@@ -37,8 +40,8 @@ type Info struct {
 // Info is the answer's view of a run.
 func (r *Run) Info() Info {
 	return Info{ID: r.ID, Project: r.Project, Target: r.Target, State: r.State, Branch: r.Branch,
-		WorkflowDir: r.WorkflowDir, Slot: r.Slot, Base: r.Base, ScopeError: r.ScopeError,
-		ReleaseError: r.ReleaseError}
+		WorkflowDir: r.WorkflowDir, Slot: r.Slot, Base: r.Base, Settings: r.Settings, ScopeError: r.ScopeError,
+		ReleaseError: r.ReleaseError, Land: r.Land}
 }
 
 // NotClaimed is a bead of the scope that a start did not claim.

@@ -1,8 +1,11 @@
 package beadstest
 
 // A fake bd that keeps issues, for tests of writes that build on one another:
-// a release only writes when bd shows the claim. It is the test binary itself,
-// run again, so it needs `beadstest.ServeStateful()` first in TestMain. It
+// a release only writes when bd shows the claim. It is the small binary of
+// ./fakebd, built once per test process (fakebin.go); when that cannot be
+// built, the test binary itself, run again. So a package that uses it needs
+// `beadstest.Main(m)` as its TestMain (or `beadstest.ServeStateful()` first
+// in its own). It
 // copies what bd 1.3.4 does with the commands a feature run uses: list, show,
 // update with its --if-status and --if-assignee guards (exit 13) and its
 // refusal to reassign another actor's claim, and comment.
@@ -53,9 +56,12 @@ type Stateful struct {
 // NewStateful puts a bd that holds issues first on PATH.
 func NewStateful(t *testing.T, issues ...beads.Issue) *Stateful {
 	t.Helper()
-	self, err := os.Executable()
+	self, err := fakeBinary()
 	if err != nil {
-		t.Fatal(err)
+		t.Logf("the test binary serves the fake bd: %v", err)
+		if self, err = os.Executable(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s := &Stateful{t: t, dir: t.TempDir()}
 	script := fmt.Sprintf("#!/bin/sh\n%s=%q exec %q \"$@\"\n", statefulEnv, s.dir, self)
@@ -64,6 +70,16 @@ func NewStateful(t *testing.T, issues ...beads.Issue) *Stateful {
 	}
 	s.save(statefulData{Issues: issues})
 	t.Setenv("PATH", s.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// When the test binary serves bd, each bd call runs it again. Built with
+	// -race, a binary sleeps one second at exit for the race reports unless
+	// told not to, and a feature test makes hundreds of bd calls. The test
+	// binary itself read GORACE when it started, so this changes only the
+	// bd runs.
+	gorace := "atexit_sleep_ms=0"
+	if old := os.Getenv("GORACE"); old != "" {
+		gorace = old + " " + gorace
+	}
+	t.Setenv("GORACE", gorace)
 	t.Cleanup(beads.SetFallbackDirs())
 	return s
 }
@@ -240,7 +256,7 @@ func serve(dir string, args []string) int {
 		}
 		break
 	}
-	write := args[0] == "update" || args[0] == "comment"
+	write := args[0] == "update" || args[0] == "comment" || args[0] == "close"
 	if failing != nil && !(write && failing.Applied) {
 		return bdError(1, "injected failure of bd %s", args[0])
 	}
@@ -297,8 +313,54 @@ func run(d *statefulData, args []string) int {
 		return reply(beads.Comment{ID: strconv.Itoa(len(d.Comments[id])), IssueID: id, Text: string(body)})
 	case "update":
 		return update(&d.Issues[i], args)
+	case "close":
+		return closeIssue(d, i, args)
 	}
 	return bdError(2, "unsupported: %v", args)
+}
+
+// closeIssue closes as bd 1.3.4 does: a closed issue stays as it is, with
+// its first reason (exit 0); it refuses another actor's claim, an open
+// blocking dependency and an open child, unless --force is given.
+func closeIssue(d *statefulData, i int, args []string) int {
+	issue := &d.Issues[i]
+	if issue.Status == "closed" {
+		return reply([]beads.Issue{*issue})
+	}
+	actor, _ := flagValue(args, "--actor")
+	force := slices.Contains(args, "--force")
+	if !force && issue.Status == "in_progress" && issue.Assignee != "" && issue.Assignee != actor {
+		return bdError(1, "cannot close %s: assignee is %q, actor is %q; reclaim or use --force to override",
+			issue.ID, issue.Assignee, actor)
+	}
+	var blockers []string
+	for _, dep := range issue.Dependencies {
+		switch dep.Kind() {
+		case "blocks", "conditional-blocks", "waits-for":
+			if n := find(d.Issues, dep.TargetID()); n >= 0 && d.Issues[n].Status != "closed" {
+				blockers = append(blockers, dep.TargetID())
+			}
+		}
+	}
+	if !force && len(blockers) > 0 {
+		return bdError(1, "cannot close blocked issue: %s is blocked by [%s] (use --force to override)",
+			issue.ID, strings.Join(blockers, " "))
+	}
+	children := 0
+	for _, other := range d.Issues {
+		for _, dep := range other.Dependencies {
+			if dep.Kind() == "parent-child" && dep.TargetID() == issue.ID && other.Status != "closed" {
+				children++
+			}
+		}
+	}
+	if !force && children > 0 {
+		return bdError(1, "cannot close %s: %d open child issue(s); close children first or use --force to override",
+			issue.ID, children)
+	}
+	issue.Status = "closed"
+	issue.CloseReason, _ = flagValue(args, "--reason")
+	return reply([]beads.Issue{*issue})
 }
 
 // shown is an issue in the shape of `bd show`: each dependency embeds the

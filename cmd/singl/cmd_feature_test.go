@@ -34,7 +34,7 @@ func TestFeatureStartClaimsTheScope(t *testing.T) {
 		t.Errorf("keys = %v, want %v", got, want)
 	}
 	run := raw["run"].(map[string]any)
-	if got, want := keys(run), []string{"base", "branch", "id", "project", "slot", "state", "target",
+	if got, want := keys(run), []string{"base", "branch", "id", "project", "settings", "slot", "state", "target",
 		"workflow_dir"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("run keys = %v, want %v", got, want)
 	}

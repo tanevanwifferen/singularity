@@ -411,3 +411,29 @@ func TestFeatureReleaseRestoresEarlierRunMetadata(t *testing.T) {
 	}
 	same("px-e1.2")
 }
+
+// `queue remove` of a run flow's queue waits until the flow's end is
+// written: without the commit task, the end would read as "gone" and the
+// beads would be failed although their commit is on the branch.
+func TestFeatureQueueRemoveWaitsForTheEnd(t *testing.T) {
+	h := startSmall(t)
+	id := h.acceptedAndCommitted("a.txt", "px-e1.1")
+	queueID := h.getFlow(id).QueueID
+	code, _, errOut := capture(t, func() int {
+		return cmdQueue(context.Background(), "remove", []string{"--queue", queueID})
+	})
+	if code != 1 || !strings.Contains(errOut, "whose end is not written yet") {
+		t.Fatalf("queue remove before the end is written: %d %s", code, errOut)
+	}
+	h.sweepBeads()
+	code, _, errOut = capture(t, func() int {
+		return cmdQueue(context.Background(), "remove", []string{"--queue", queueID})
+	})
+	if code != 0 {
+		t.Fatalf("queue remove after the end is written: %s", errOut)
+	}
+	h.sweepBeads()
+	if got := states(h.status("fr1")); got["px-e1.1"] != "done_on_branch" {
+		t.Errorf("px-e1.1 = %s", got["px-e1.1"])
+	}
+}

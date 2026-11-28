@@ -35,7 +35,7 @@ func (s *localFeatureService) retryTask(taskID string, retry func() error) error
 		return retry()
 	}
 	return s.withRun(service.BeadsTarget{}, f.RunID, func(run *featurerun.Run) error {
-		if err := s.retryable(run, f.ID, taskID); err != nil {
+		if err := s.retryable(run, f, taskID); err != nil {
 			return err
 		}
 		return retry()
@@ -68,10 +68,11 @@ func (s *localFeatureService) runFlowOf(task queue.Task) (flow.Flow, bool) {
 	return flow.Flow{}, false
 }
 
-// retryable refuses to retry the task of the run's flow flowID. The run's
+// retryable refuses to retry the task of the run's flow known. The run's
 // lock is held.
-func (s *localFeatureService) retryable(run *featurerun.Run, flowID, taskID string) error {
-	if err := working(run); err != nil {
+func (s *localFeatureService) retryable(run *featurerun.Run, known flow.Flow, taskID string) error {
+	flowID := known.ID
+	if err := working(run, len(known.BeadIDs) == 0); err != nil {
 		return err
 	}
 	if err := s.busy(run, flowID); err != nil {
@@ -92,4 +93,33 @@ func (s *localFeatureService) retryable(run *featurerun.Run, flowID, taskID stri
 			"--task %s, or singl flow continue --id %s", taskID, flowID, run.ID, flowID, taskID, flowID)
 	}
 	return nil
+}
+
+// removeQueue runs remove, which forgets the queue queueID, unless a flow of
+// a live feature run has its tasks there and its end is not written yet: the
+// end is read from those tasks, and without them it reads as "gone", so the
+// beads would be failed although their commit may be on the branch. The
+// check and the removal happen under the run's lock, so that no flow of the
+// run goes on in between.
+func (s *localFeatureService) removeQueue(queueID string, remove func() error) error {
+	if s == nil || s.flows == nil || s.queue == nil {
+		return remove()
+	}
+	f, ok := s.runFlowOf(queue.Task{QueueID: queueID})
+	if !ok {
+		return remove()
+	}
+	return s.withRun(service.BeadsTarget{}, f.RunID, func(run *featurerun.Run) error {
+		if run.State.Terminal() {
+			return remove()
+		}
+		for _, other := range s.runFlows(run) {
+			if other.QueueID == queueID && !s.flowSettled(run, other) {
+				return conflictf("queue %s has the tasks of flow %s of feature run %s, which has not ended or "+
+					"whose end is not written yet%s; wait for it (singl feature wait --run %s)",
+					queueID, other.ID, run.ID, s.unsettledNote(other.ID), run.ID)
+			}
+		}
+		return remove()
+	})
 }

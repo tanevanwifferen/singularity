@@ -39,6 +39,8 @@ type beadsHarness struct {
 	// services builds the daemon's services again, over the same state.
 	services func(...local.Option) *service.Services
 	server   *server.Server
+	// cfgPath is the projects.json the daemon reads.
+	cfgPath string
 }
 
 func newBeadsHarness(t *testing.T) *beadsHarness {
@@ -76,6 +78,7 @@ func newBeadsHarness(t *testing.T) *beadsHarness {
 	if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	h.cfgPath = cfgPath
 	loader, err := project.NewLoaderFromFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)

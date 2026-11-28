@@ -42,6 +42,10 @@ type localFeatureService struct {
 	swept sync.Map
 	// unsettled is why the last end of a flow could not be written.
 	unsettled sync.Map
+	// landLocks has one land lock per project, a channel of one; landing
+	// has the runs that this daemon is landing now.
+	landLocks sync.Map
+	landing   sync.Map
 }
 
 func (s *localFeatureService) lock(beadsDir string) (unlock func()) {

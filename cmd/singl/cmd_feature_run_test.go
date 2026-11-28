@@ -94,7 +94,7 @@ func TestFeatureRunErrors(t *testing.T) {
 		"disagreement":      {[]string{"status", "--run", "fr1", "--project", "x", "--repo", h.other}, 2, "disagree"},
 		"abandon unknown":   {[]string{"abandon", "--run", "fr9"}, 1, "not found"},
 		"bad state":         {[]string{"list", "--state", "sleeping"}, 2, "unknown run state"},
-		"unknown verb":      {[]string{"land", "--run", "fr1"}, 2, "unknown feature verb"},
+		"unknown verb":      {[]string{"push", "--run", "fr1"}, 2, "unknown feature verb"},
 	} {
 		code, _, errOut := h.feature(tc.args...)
 		if code != tc.code || !strings.Contains(errOut, tc.want) {
