@@ -72,7 +72,7 @@ func (s *localFeatureService) runFlowOf(task queue.Task) (flow.Flow, bool) {
 // lock is held.
 func (s *localFeatureService) retryable(run *featurerun.Run, known flow.Flow, taskID string) error {
 	flowID := known.ID
-	if err := working(run, len(known.BeadIDs) == 0); err != nil {
+	if err := s.working(run, len(known.BeadIDs) == 0); err != nil {
 		return err
 	}
 	if err := s.busy(run, flowID); err != nil {

@@ -30,7 +30,7 @@ func openGate(t *testing.T, gate string) {
 	}
 }
 
-// While a start's setup runs, an abandon and a land are refused (their
+// While a start's setup runs, an abandon, a land and a flow are refused (their
 // teardown could end before the setup and leave what it made), and the
 // sweep does not take the setup for one that a stop cut off. Once the start
 // has answered, the abandon runs the teardown after the setup.
@@ -50,6 +50,13 @@ func TestFeatureRuntimeNoTeardownDuringSetup(t *testing.T) {
 	waitFor(t, "the setup", func() bool { return countLines(logLines(t, log), "setup-start fr1") == 1 })
 
 	h.refused([]string{"feature run fr1 is starting", "its setup runs now"}, "abandon", "--run", "fr1")
+	// A flow is refused too (M5 review finding c): its agents would work
+	// without what the setup makes. So is an update flow.
+	h.refused([]string{"feature run fr1 is starting", "its setup runs now"}, "flow", "--run", "fr1", "--beads", "px-a")
+	h.refused([]string{"feature run fr1 is starting", "its setup runs now"}, "flow", "--run", "fr1", "--update")
+	if n := len(h.run("fr1").Flows); n != 0 {
+		t.Errorf("a flow was recorded during the setup: %v", h.run("fr1").Flows)
+	}
 	res, err := h.svc.Feature.Land(context.Background(), service.BeadsTarget{}, "fr1", service.FeatureLandOptions{})
 	if err != nil || res.Outcome != featurerun.LandRefused || !strings.Contains(res.Reason, "its setup runs now") {
 		t.Errorf("a land during the setup: %+v %v", res, err)

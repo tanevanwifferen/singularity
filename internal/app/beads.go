@@ -82,6 +82,8 @@ func (m Model) handleBeadsMsg(msg tea.Msg) (next tea.Model, cmd tea.Cmd, handled
 		next, cmd = m.handleBeadsReply(msg)
 	case views.BeadsReadyMsg:
 		next, cmd = m.handleBeadsReadyMsg(msg)
+	case views.OpenFlowMsg:
+		next, cmd = m.handleOpenFlowMsg(msg)
 	default:
 		return m, nil, false
 	}
@@ -109,4 +111,15 @@ func (m Model) handleBeadsReadyMsg(msg views.BeadsReadyMsg) (tea.Model, tea.Cmd)
 		m.router.PromoteToTab(beadsViewName)
 	}
 	return m, nil
+}
+
+// handleOpenFlowMsg switches to the Flows view with a flow selected: the
+// Runs section's 'a' key, which jumps from a feature run to its live flow.
+func (m Model) handleOpenFlowMsg(msg views.OpenFlowMsg) (tea.Model, tea.Cmd) {
+	fv := m.getFlowsView()
+	if fv == nil || m.router.SwitchTo("Flows") != nil {
+		return m, nil
+	}
+	fv.SelectFlow(msg.FlowID)
+	return m, fv.Init()
 }

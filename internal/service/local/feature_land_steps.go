@@ -86,6 +86,10 @@ func (s *localFeatureService) landSteps(ctx context.Context, id string, cfg proj
 		if errors.Is(err, errLandStopped) {
 			break
 		}
+		if errors.Is(err, errDaemonStopping) {
+			// The run stays landing; the next daemon recovers it (note 82).
+			return nil, err
+		}
 		if err != nil {
 			// The record says how far it got; a new land goes on from there
 			// or starts again. The outcome names the step that failed.
@@ -271,8 +275,11 @@ func (s *localFeatureService) landCheck(ctx context.Context, id string, cfg proj
 	if check != nil && !check.Skipped {
 		run, _ := s.runs.Get(id)
 		release := s.exclusive(run.Project, cfg.Runtime.HasExclusive(project.StepCheck))
-		res := runShell(ctx, run.WorkflowDir, check.Command, run.Env(), time.Duration(cfg.CheckTimeout())*time.Second)
+		res := s.shells.run(ctx, run.WorkflowDir, check.Command, run.Env(), time.Duration(cfg.CheckTimeout())*time.Second)
 		release()
+		if res.Stopped {
+			return errDaemonStopping
+		}
 		check.Exit, check.TimedOut, check.DurationSecs, check.Output = res.Exit, res.TimedOut, res.DurationSecs, res.Output
 	}
 	if err := s.saveLand(id, func(run *featurerun.Run) { run.Land.Check = check }); err != nil {

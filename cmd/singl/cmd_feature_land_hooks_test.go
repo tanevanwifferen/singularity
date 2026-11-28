@@ -157,3 +157,62 @@ func beadsGit(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 }
+
+// A hook that commits on the run's branch (M5 review, finding a) leaves `git
+// status` clean, and still fails: it moved HEAD. Nothing is merged and its
+// commit stays on the branch, unreviewed, so the next land refuses while
+// the branch has it; once it is taken off, the run lands without it.
+func TestFeatureLandHookThatCommits(t *testing.T) {
+	h := newLandHarness(t)
+	cfg := project.FeatureRunsConfig{Check: "true", Land: &project.LandConfig{Hooks: []project.LandHook{
+		{Name: "fixer", Run: "echo fixed > feature.txt && git add feature.txt && " +
+			"git -c user.name=hook -c user.email=hook@example.com commit -q -m 'hook fix'"},
+	}}}
+	h.setFeatureRuns(cfg)
+	h.readyToLand()
+	worktree := h.run("fr1").Repos["api"].Worktree
+	before := tip(t, worktree, "HEAD")
+	mainBefore := tip(t, h.api, "main")
+
+	res := h.land(1)
+	hooks := res.Repos["api"].Hooks
+	if res.Outcome != featurerun.LandHookFailed || len(hooks) != 1 || hooks[0].Exit != 0 || !hooks[0].Failed() ||
+		len(hooks[0].Changed) != 0 || len(hooks[0].Moved) != 1 {
+		t.Fatalf("land = %+v, hooks %+v", res, hooks)
+	}
+	moved := hooks[0].Moved[0]
+	hookCommit := tip(t, worktree, "HEAD")
+	if moved.Repo != "api" || moved.BeforeCommit != before || len(moved.Commits) != 1 ||
+		moved.Commits[0] != hookCommit {
+		t.Errorf("moved = %+v, want %s..%s", moved, before, hookCommit)
+	}
+	mustContain(t, "output", hooks[0].Output, "moved HEAD", "api: ", hookCommit[:12])
+	mustContain(t, "reason", res.Reason, "fixer in api", "nothing was merged", "moved HEAD",
+		"refuses to merge a commit that a hook made")
+	if res.Check != nil || tip(t, h.api, "main") != mainBefore || len(h.closes()) != 0 {
+		t.Fatalf("a hook that committed let the land go on: check %+v", res.Check)
+	}
+	mustContain(t, "markdown", fmtFeatureLand(&res), "hook `fixer` FAILED: it moved HEAD in 1 worktree(s)")
+
+	// Without the hook, the commit it made is still not landed.
+	h.setFeatureRuns(project.FeatureRunsConfig{Check: "true"})
+	again := h.land(1)
+	if again.Outcome != featurerun.LandRefused {
+		t.Fatalf("the next land = %+v", again)
+	}
+	mustContain(t, "refusal", again.Reason, "pre-land hook fixer of land attempt 1", "no review saw",
+		hookCommit[:12], "git reset --keep "+before[:12])
+	dry := h.land(1, "--dry-run")
+	if dry.Outcome != featurerun.LandRefused || !strings.Contains(dry.Reason, "no review saw") {
+		t.Errorf("a dry run = %+v", dry)
+	}
+
+	beadsGit(t, worktree, "reset", "-q", "--keep", before)
+	landed := h.land(0)
+	if landed.Outcome != featurerun.LandLanded {
+		t.Fatalf("land after the commit is off = %+v", landed)
+	}
+	if got := gitOut(t, h.api, "show", "main:feature.txt"); got != "the feature" {
+		t.Errorf("main has feature.txt %q, want the reviewed content", got)
+	}
+}

@@ -56,20 +56,27 @@ func (s *localFeatureService) landHooks(ctx context.Context, id string, cfg proj
 	timeout := time.Duration(cfg.CheckTimeout()) * time.Second
 	release := s.exclusive(run.Project, cfg.Runtime.HasExclusive(project.StepHooks))
 	results := map[string][]featurerun.LandHookResult{}
-	var failed, changed []string
+	var failed, changed, moved []string
 	for _, name := range slices.Sorted(maps.Keys(run.Land.Repos)) {
 		lr := run.Land.Repos[name]
 		if !lr.Lands() || lr.Merge != nil && lr.Merge.Merged {
 			continue
 		}
 		for _, h := range hooksFor(hooks, name) {
-			res := runHook(ctx, run, name, lr, h, timeout)
+			res, stopped := s.runHook(ctx, run, name, lr, h, timeout)
+			if stopped {
+				release()
+				return errDaemonStopping
+			}
 			results[name] = append(results[name], res)
 			if res.Failed() {
 				failed = append(failed, fmt.Sprintf("%s in %s", h.Name, name))
 			}
 			if len(res.Changed) > 0 {
 				changed = append(changed, fmt.Sprintf("%s in %s", h.Name, name))
+			}
+			if len(res.Moved) > 0 {
+				moved = append(moved, fmt.Sprintf("%s in %s", h.Name, name))
 			}
 		}
 	}
@@ -93,6 +100,12 @@ func (s *localFeatureService) landHooks(ctx context.Context, id string, cfg proj
 			"hook's output lists them); the changes are left there uncommitted, and a land refuses while they are "+
 			"there: the update flow commits what is right, or remove them", strings.Join(changed, ", "))
 	}
+	if len(moved) > 0 {
+		reason += fmt.Sprintf(". The hook(s) %s moved HEAD in a worktree of the run (a commit, a reset or a "+
+			"checkout), which a hook must not do (each hook's output says where). Nothing was taken off: a land "+
+			"refuses to merge a commit that a hook made while the branch has it, because no review saw it",
+			strings.Join(moved, ", "))
+	}
 	return s.stopLand(id, featurerun.LandHookFailed, reason)
 }
 
@@ -108,14 +121,15 @@ func plannedHooks(cfg project.FeatureRunsConfig, repos map[string]*featurerun.La
 	}
 }
 
-// runHook runs one hook in one repo.
-func runHook(ctx context.Context, run *featurerun.Run, name string, lr *featurerun.LandRepo, h project.LandHook,
-	timeout time.Duration) featurerun.LandHookResult {
+// runHook runs one hook in one repo. stopped says that the daemon stops
+// and killed it: the result is not to be written.
+func (s *localFeatureService) runHook(ctx context.Context, run *featurerun.Run, name string, lr *featurerun.LandRepo,
+	h project.LandHook, timeout time.Duration) (_ featurerun.LandHookResult, stopped bool) {
 	out := featurerun.LandHookResult{Name: h.Name, Kind: hookKind(h)}
 	repo := run.Repos[name]
-	fail := func(err error) featurerun.LandHookResult {
+	fail := func(err error) (featurerun.LandHookResult, bool) {
 		out.Exit, out.Output = 2, err.Error()
-		return out
+		return out, false
 	}
 	if h.Builtin == project.HookOrderedPrefix {
 		started := time.Now()
@@ -127,7 +141,7 @@ func runHook(ctx context.Context, run *featurerun.Run, name string, lr *featurer
 		if len(problems) > 0 {
 			out.Exit, out.Output = 1, tail(strings.Join(problems, "\n"))
 		}
-		return out
+		return out, false
 	}
 	env, cleanup, err := hookEnv(ctx, run, name, lr)
 	if err != nil {
@@ -141,8 +155,21 @@ func runHook(ctx context.Context, run *featurerun.Run, name string, lr *featurer
 	if err != nil {
 		return fail(err)
 	}
-	res := runShell(ctx, repo.Worktree, h.Run, env, timeout)
+	headsBefore, err := runHeads(ctx, run)
+	if err != nil {
+		return fail(err)
+	}
+	res := s.shells.run(ctx, repo.Worktree, h.Run, env, timeout)
+	if res.Stopped {
+		return out, true
+	}
 	out.Exit, out.TimedOut, out.DurationSecs, out.Output = res.Exit, res.TimedOut, res.DurationSecs, res.Output
+	out.Moved = headMoves(ctx, run, headsBefore)
+	if len(out.Moved) > 0 {
+		out.Output = tail(strings.TrimSpace(out.Output + "\n\nThe hook moved HEAD, which a hook must not do (it " +
+			"only detects); a land refuses to merge the commits it made while the branch has them:\n" +
+			movesText(out.Moved)))
+	}
 	after, err := runStatus(ctx, run)
 	if err != nil {
 		// Fail closed: what the hook did to the worktrees is not known.
@@ -159,10 +186,11 @@ func runHook(ctx context.Context, run *featurerun.Run, name string, lr *featurer
 		out.Output = tail(strings.TrimSpace(out.Output + "\n\nThe hook changed the worktree, which a hook must " +
 			"not do (it only detects); the changes are left uncommitted:\n" + strings.Join(shown, "\n")))
 	}
-	return out
+	return out, false
 }
 
-// maxChangedShown is how many changed paths a hook result keeps.
+// maxChangedShown is how many changed paths, or commits of a HEAD move, a
+// hook result keeps.
 const maxChangedShown = 50
 
 // runStatus is, per repo of the run, what git status --porcelain shows in

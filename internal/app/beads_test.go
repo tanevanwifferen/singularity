@@ -358,3 +358,18 @@ func TestBeadsFollowsRepoSwitchWithoutHandle(t *testing.T) {
 		t.Errorf("second repo:\n%s", out)
 	}
 }
+
+// The Runs section's 'a' key sends OpenFlowMsg: the app shows the Flows
+// view, whatever view is on screen.
+func TestOpenFlowMsgShowsTheFlowsView(t *testing.T) {
+	m := twoProjectModel(t, service.BeadsReady)
+	deliver(t, m, messages(m.beadsProbeCmd())...)
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyF10})
+	if m.router.ActiveName() != "Beads" {
+		t.Fatalf("F10 opened %q", m.router.ActiveName())
+	}
+	deliver(t, m, views.OpenFlowMsg{FlowID: "f7"})
+	if m.router.ActiveName() != "Flows" {
+		t.Errorf("after the jump: %q, want Flows", m.router.ActiveName())
+	}
+}

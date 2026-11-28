@@ -38,7 +38,7 @@ func (s *localFeatureService) UpdateFlow(ctx context.Context, target service.Bea
 	}
 	var out *service.FeatureFlowResult
 	err := s.withRun(target, runID, func(run *featurerun.Run) error {
-		if err := working(run, true); err != nil {
+		if err := s.working(run, true); err != nil {
 			return err
 		}
 		if err := s.busy(run, ""); err != nil {

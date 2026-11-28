@@ -560,7 +560,9 @@ one branch, and lands once.
    the default branch): run `feature flow --run R --update` (its goal quotes
    the conflicts or the hooks' output), `feature wait`, then land again. A
    hook only detects; never fix its finding by hand (a hook that changed
-   files lists them in `changed`: the update flow decides what to keep). On `merge_failed`:
+   files lists them in `changed`: the update flow decides what to keep; a
+   hook that committed lists that in `moved`, and the land refuses until
+   the owner has taken those commits off the branch). On `merge_failed`:
    nothing was merged; read `reason` (for example git refused to overwrite
    an untracked or ignored file in the checkout of the default branch); that
    is the owner's checkout, so report it to the owner, then land again when
@@ -642,9 +644,12 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   the start (its output is in the error), and the teardown runs. `start`
   waits for the setup however long it takes (up to `check_timeout_secs`);
   an interrupt stops only the wait, and the daemon finishes the start, so
-  look with `feature list` before you start again. A setup that a stop of
-  the daemon cut off is not run again: the run then refuses `flow` and
-  `land` with that reason; abandon it and start again. A failed
+  look with `feature list` before you start again. While the setup runs,
+  `flow`, `land` and `abandon` of the run are refused. A stop of the daemon
+  kills every setup, teardown, hook and check that runs (none runs on
+  without a daemon; after a SIGKILL of the daemon they can). A setup that a
+  stop cut off is not run again: the run then refuses `flow` and `land`
+  with that reason; abandon it and start again. A failed
   start leaves nothing behind. If its undo fails
   too, the error names the run that is kept; `abandon` it.
 - `flow` is one adversarial review flow for several beads. The daemon builds
@@ -710,7 +715,11 @@ singl --json feature abandon --run fr1 [--remove-workflow]
   merged; a hook must never change files: one that changes a worktree
   fails, also with exit 0, with the changed paths in `changed`, and the
   changes stay there uncommitted, so a new land refuses until an update
-  flow commits them or they are removed), **check** (`feature_runs.check`,
+  flow commits them or they are removed; one that moves HEAD in a worktree
+  (a commit, a reset, a checkout) fails too, with `moved` in its result, and
+  a new land refuses while the run's branch has a commit that a hook made:
+  nobody reviewed it; take it off as the reason says, and report it to the
+  owner), **check** (`feature_runs.check`,
   once, in the workflow dir, with the run's env, bounded by
   `check_timeout_secs`, default 1800; a non-zero exit is `check_failed`
   with the last 100 lines, at most 16 KiB; the update merge stays on the branch), **merge** (`feature_runs.land.merge_style`: `merge`, a
@@ -1251,7 +1260,17 @@ unfinished, else `success`; skipped jobs are ignored unless all were skipped (`s
   `F10` in project mode when its beads are `ready`, and always under `g`, `i`:
   `j`/`k` move, `enter` details, `f` open/ready/all, `r` refresh, `v` opens
   `bv`, `i` offers install or init behind a confirmation showing the exact
-  command.
+  command. Above the issues it lists the project's **feature runs** (id,
+  state, target, `done/total` and what the rest of the scope does, branch,
+  `▶` the live flow; ended runs only with the filter `all`); `j`/`k` move
+  over the runs and the issues as one list. `enter` on a run shows what
+  `feature status` shows: the next command (shown, never run), the last land
+  with its outcome and reason, the graph in layers with state icons, the
+  flows and the scope changes. `a` jumps to the run's live flow in the Flows
+  view (in the detail: its last flow when none is live), `A` to that flow's
+  newest agent. An issue that a run holds shows `fr2·on-branch`,
+  `fr2·in-flow`, …. The view starts, lands and abandons nothing: that is the
+  CLI's (`singl feature …`).
 - The TUI has a **Flows view** — `F6` in repo mode, `F7` in project mode (it sits
   right after Agents) — with the flow list on the left and the selected flow's
   round/step tree on the right: `tab` switches pane, `j`/`k` and arrows move,

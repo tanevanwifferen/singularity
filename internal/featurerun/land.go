@@ -135,11 +135,28 @@ type LandHookResult struct {
 	// Changed are the worktree's paths that the hook changed, as git status
 	// --porcelain shows them. A hook only detects, so a change fails it.
 	Changed []string `json:"changed,omitempty"`
+	// Moved are the worktrees whose HEAD the hook moved: it committed,
+	// reset or checked out. That fails it too, and a land refuses to merge
+	// the commits it made (HeadMove.Commits) while the branch has them.
+	Moved []HeadMove `json:"moved,omitempty"`
+}
+
+// HeadMove is a worktree whose HEAD a hook moved.
+type HeadMove struct {
+	Repo string `json:"repo"`
+	// Before and After are "<branch>@<commit>", or "(detached)@<commit>".
+	Before string `json:"before"`
+	After  string `json:"after"`
+	// BeforeCommit is the commit HEAD was at before the hook.
+	BeforeCommit string `json:"before_commit"`
+	// Commits are the commits that After has and Before has not, newest
+	// first: what the hook put there, which nobody reviewed.
+	Commits []string `json:"commits,omitempty"`
 }
 
 // Failed reports whether the hook ran and found a problem.
 func (h LandHookResult) Failed() bool {
-	return !h.Planned && (h.Exit != 0 || h.TimedOut || len(h.Changed) > 0)
+	return !h.Planned && (h.Exit != 0 || h.TimedOut || len(h.Changed) > 0 || len(h.Moved) > 0)
 }
 
 // Lands reports whether the repo has something to merge.

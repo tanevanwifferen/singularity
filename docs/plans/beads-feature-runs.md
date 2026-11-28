@@ -1792,7 +1792,7 @@ on from M4. Note 85's list of keys that are "not acted on" is now only
     first save, before `start` answers. If it fails, the teardown runs and
     then the start's undo, and the start is `CONFLICT` with the output.
     While the setup runs, the run exists and is `active`; a `feature flow`
-    in that moment is not refused. Each command runs once: its start is
+    in that moment is not refused (refused since M6, note 129). Each command runs once: its start is
     saved before it runs. One that a stop cut off is ended by the next sweep
     with that error, and is not run again. The teardown runs in the land's
     cleanup step (before the workflow is removed, also with
@@ -1927,7 +1927,8 @@ on from M4. Note 85's list of keys that are "not acted on" is now only
     are refused (`CONFLICT`, "its setup runs now"). The sweep also does not
     take the setup for one that a stop cut off. Without this, a teardown
     could end before the setup, and the setup would leave what it made. A
-    `feature flow` during the setup is still not refused (note 102).
+    `feature flow` during the setup is still not refused (note 102; refused
+    since M6, note 129).
 118. **A setup that a stop cut off keeps the run from work** (this changes
     note 102). The sweep ends such a setup as failed ("stopped while it
     ran"). It does the same for a live run whose setup never started,
@@ -1988,3 +1989,181 @@ databases per worktree. A project whose stack does not do that would set,
 for example, `"env": {"COMPOSE_PROJECT_NAME": "looz-run{slot}", "APP_PORT":
 "{port}"}` with `port_base`. `push` and `auto` stay off until the owner
 wants them.
+
+### M6: the Runs section of the TUI, and the M5 review findings
+
+Code: `internal/app/views/beads_runs.go` (the section's state, loads and
+jumps), `beads_runs_render.go` (rows and the detail of a run), the Beads
+view's files (`beads.go`, `beads_keys.go`, `beads_render.go`),
+`FlowsView.SelectFlow` (`flow.go`), the jump in `internal/app/beads.go`;
+`internal/service/local/feature_shell.go` (the project commands and their
+kill at a stop), `feature_land_hook_heads.go` (a hook that moves HEAD).
+Numbers go on from M5.
+
+**The Runs section (section 8)**
+
+120. **It only shows.** Section 8 gives the TUI the list, the detail on
+    `enter`, `a` and `r`, and leaves starting a run, its flows, the land and
+    the abandon to the CLI and the orchestrator "on purpose". So the view
+    has no action that changes a run, and no confirm dialog: the detail
+    shows the next command for the run's state (`ready_to_land`: `singl
+    feature land --run fr2 --dry-run`, then without `--dry-run`;
+    `land_failed`: do what the reason says, then land; `stopped`: the failed
+    beads and that the owner decides; `waiting`: what it waits for;
+    `active`: `feature wait` while a flow works, else the ready beads), and
+    runs none.
+121. **Which runs.** The runs of the view's target: the project in project
+    mode, and in repo mode every project that has the repo (as `feature
+    list --repo`). Runs that have not ended; with the issue filter `all`
+    also the ended ones (`landed`, `abandoned`), which would else pile up.
+    Section 8 does not say; the filter key `f` is reused rather than a new
+    key. With no run there is no section (no empty line above the issues).
+    A list that fails is one line with the error; the issues still show.
+    `j`/`k` move over the runs and the issues as one list (`k` on the first
+    issue goes to the last run); the cursor starts on the issues.
+122. **Progress needs no bd.** Section 8's row has "progress `5/8`"; the M6
+    task also asks for the beads in flow, waiting and waiting for a decision.
+    `feature list` runs no bd, so the run record now keeps the counts of the
+    states of its scope as of the last time the scope was computed
+    (`run.counts`; `Run.Apply` sets state, progress and counts in the four
+    places that set the first two before). `feature list --json` has them as
+    `counts` (added; `progress` is as it was). A run from before M6 has none
+    until its next sweep, and its row shows `done/total` only. A row reads
+    `fr2 active x-e1 3/8 done · 1 in flow · 2 waiting · 1 need a decision
+    feat/… ▶ f44`; the id, state, target and progress come first, so that a
+    narrow terminal cuts the branch, not them.
+123. **The detail is `feature status`**, so it syncs the run with bd first
+    (claims and releases, as the CLI and the 30 s sweep do). It is fetched
+    on `enter` and `r` only, not on a timer. Its order: the run line,
+    branch and workflow dir, the counts, `Runtime:` (note 109), scope and
+    release errors, `Default branch moved`, the next command; then **the
+    last land first**, because when it failed its reason is what to read
+    (outcome, step, attempt, "started by the daemon" for `land.auto`, the
+    reason, per repo the update, conflicts, hooks, merge and push, the
+    check's exit and the last 5 lines of its output, the closed beads, the
+    workflow); then the graph in layers with a state icon per bead (`✓`
+    closed or landed, `●` done on the branch, `▶` in a flow, with the flow,
+    `○` ready, `◆` needs a decision, `⊘` held or held by another run, `✗`
+    failed, `·` waiting) and the needs that are not finished; the carried
+    beads; the flows (the live one marked, the commit step, `not settled`);
+    the scope changes.
+124. **Jumps.** `a` shows the run's live flow (`live_flow` of `feature
+    list`) in the Flows view. In the detail of a run with no live flow it
+    takes the run's last flow and says so; on the list it says that there
+    is none. `A` (not in section 8; the M6 task asks for a jump to the
+    agent) opens, in the Agents view, the newest agent of that flow: the
+    last step of its tree that has an agent. The jump is a new message,
+    `OpenFlowMsg`, handled next to the Beads view's other messages in
+    `internal/app/beads.go`; `router.go`, `app.go` and the shared components
+    are not changed. The Flows view keeps a filter: a flow that the filter
+    hides is not selected.
+125. **The issue tag** (`fr2·on-branch`, `fr2·in-flow`, `fr2·queued`,
+    `fr2·failed`) comes from the bead's `singl.run` and `singl.state` in bd,
+    with the rule of note 9 (in progress, held by `singularity` or nobody,
+    not `abandoned` or `landed`). The `in_flow` write is best effort (note
+    59), so the tag can be behind the run's record, which the detail shows.
+126. **Not done:** mouse handling (the Beads view has none; the branch
+    `feat/tui-mouse` reworks it), and a live refresh: the section loads with
+    the issues (switching to the view, `r`, `f`), not on the stream tick as
+    the Flows view does.
+
+**The three M5 review findings**
+
+127. (a) **A hook that commits fails.** Before and after each `run` hook the
+    daemon reads each worktree's HEAD (branch and commit), as it reads `git
+    status` (note 111). A move (a commit, a reset, a checkout) fails the
+    hook, also with exit 0 and a clean status: `moved` in its result names
+    the repo, before, after and the new commits (at most 50; when they
+    cannot be listed, the commit HEAD is at counts), its output says so, and
+    the land is `hook_failed` with nothing merged and no check run. The
+    commits are not taken off (as note 111 leaves changed files): instead a
+    new land, and its dry run, refuse while the run's branch has one of them
+    (`git merge-base --is-ancestor`), with the commits, `git log`, and `git
+    reset --keep <the commit before the hook>` "when nothing came after
+    them". A change that is wanted comes back with an update flow, under
+    review. Only the last land's record is read; a refused land does not
+    replace it (note 73). A commit that git no longer knows is not on the
+    branch. The markdown says `hook X FAILED: it moved HEAD in N
+    worktree(s)`.
+128. (b) **A stop of the daemon kills the project commands.** Setup,
+    teardown, hooks and check run through one tracker
+    (`feature_shell.go`), which starts each command under its lock and
+    records it; the daemon's stop of the run sweeper (`startRunSweeper`'s
+    stop, before the queue and the engine stop) calls `StopCommands`, which
+    kills every recorded process group and starts no command after. A
+    command that was killed (or not started) at a stop writes no result, so
+    the next daemon sees what it sees after any stop: a setup or teardown
+    that started and did not end is ended as "the daemon stopped while it
+    ran" and not run again (notes 102, 118); a land stays `landing` and is
+    recovered as `interrupted` with nothing merged (note 82), not as
+    `check_failed`. A start whose setup the stop killed runs no teardown and
+    no undo; it answers that the run is kept and needs `feature abandon`.
+    **The limit:** only a stop that runs the daemon's shutdown kills (SIGTERM,
+    SIGINT, `singularity daemon stop` within its 10 s). After a SIGKILL or a
+    crash the groups run on, and the next daemon ends a cut setup as failed
+    and lets `abandon` run the teardown while that setup may still run. To
+    close that, the record would keep the process group id and the restart
+    would wait while the group lives; with pid reuse that can wait for an
+    unrelated group. Not done (open point below).
+129. (c) **`feature flow` is refused while the run's setup runs** (this
+    changes the last sentence of note 117 and of note 102): bead flows,
+    update flows, `flow continue`, `flow retry-step` and the commit-step
+    retry of a run flow, with "its setup runs now", as abandon and land.
+130. Test time: `go test -race -count=1 ./cmd/singl/` takes 304 s on this
+    host with M6's tests and the real-bd tests (default timeout 600 s).
+
+### State of the plan
+
+**Built** (M1–M6): `beads graph`; the run record, its store and the live
+scope (sections 2.1–2.7); `feature start`, `flow` (bead and update flows),
+`status`, `wait`, `land`, `abandon` and `list` (sections 3.1–3.9); the
+changes of section 4 (`--base local`, `flow start`/`queue add` refused in a
+run's worktree, mark on branch, the agent env and paragraph); the
+`feature_runs` config of section 5 with runtime slots, env, setup, teardown
+and `exclusive`; lessons (a)–(e) of section 6 (land on the merged tree,
+update flows with merge rules, pre-land hooks with `ordered_prefix`,
+decision beads, runtime resources); the orchestrator text of section 7 in
+prime.md and SKILL.md; the TUI of section 8.
+
+**Not built:** `land.after_land` (section 3.6 step 9) and `flow_defaults`
+(note 108; a land warns when they are set); `feature land --dry-run
+--check` (note 76); `exclusive` across projects (note 103); a
+daemon-started orchestrator (section 11).
+
+**Deviations that stand** (each note says why): waits-for read both ways
+(notes 18, 47); a blocker on the epic target holds every child (48); more
+refusals than the plan names (35, 43, 52, 74, 92, 94, 111, 117, 118, 127,
+129); `--base local` always cuts from the local default branch (34); a
+default branch that moves during a land stops it (`default_moved`) instead
+of going back to the update (69); merge commits built without a worktree
+(70); conflicts found before anything changes (72); the "fix flow for the
+beads the failure points to" of section 7.1 step 8 is not possible (84);
+hooks per repo with `dirs` relative to the repo (95); slots from 0, chosen
+before the workflow is made, and freed by a failed teardown (99);
+`exclusive` names any step (103); auto lands in a goroutine per project
+(114); `land.push` read at land time (105); start and abandon wait as long
+as the setup or teardown runs (116); the TUI only shows, with the counts in
+the run record and the extra key `A` (120–126).
+
+**Open points for the owner:**
+
+1. **How to read `waits-for`** (notes 18 and 47): the plan's "Y is needed"
+   or bd's gate on Y's children. Today `feature flow` takes a bead only
+   when both readings allow it; one function (`flowReadiness`) changes with
+   the choice, and bd's reading also needs the graph's states and layers.
+2. A blocker on the epic target holds every child in bd (48): keep bd's
+   rule, or only the plan's for this case.
+3. Leftovers of a failed flow (49): refuse a flow that does not take them
+   while the tree is dirty?
+4. `land.after_land` and `flow_defaults` (108), and `--dry-run --check`
+   (76): wanted in a next version?
+5. Commands of a daemon that was SIGKILLed run on (128): record the process
+   group and wait for it at the restart (with the pid-reuse risk), or keep
+   the limit.
+6. A hook's commits are taken off by hand (127): should the daemon reset
+   the branch to the commit before the hook itself?
+7. Still not guarded (notes 45, 62): `agents spawn` into a run's worktree,
+   `workflows remove` of a run's branch, and a `--bead` start that races a
+   `feature start` on the same bead.
+8. The TUI only shows (120): whether `feature land` or `abandon` (behind a
+   confirm that shows the exact effect) should be reachable from it later.

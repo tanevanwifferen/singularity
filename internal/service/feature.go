@@ -27,6 +27,48 @@ type (
 	FeatureLandOptions = featurerun.LandOptions
 	// FeatureLandResult is the answer to `feature land`.
 	FeatureLandResult = featurerun.LandResult
+	// FeatureListEntry is one run of `feature list`.
+	FeatureListEntry = featurerun.ListEntry
+	// FeatureRunInfo is the run of an answer.
+	FeatureRunInfo = featurerun.Info
+	// FeatureStatusBead is one bead of `feature status`.
+	FeatureStatusBead = featurerun.StatusBead
+	// FeatureFlowInfo is one flow of a run.
+	FeatureFlowInfo = featurerun.FlowInfo
+	// FeatureLand is the record of the last land of a run.
+	FeatureLand = featurerun.Land
+	// FeatureCommandRun is one run of a setup or a teardown.
+	FeatureCommandRun = featurerun.CommandRun
+	// FeatureLandRepo is one repo of a land.
+	FeatureLandRepo = featurerun.LandRepo
+	// FeatureLandHookResult is one pre-land hook in one repo.
+	FeatureLandHookResult = featurerun.LandHookResult
+	// FeatureLandCheck is the check command of a land.
+	FeatureLandCheck = featurerun.LandCheck
+	// FeatureRuntime is what a run has of the project's runtime block.
+	FeatureRuntime = featurerun.Runtime
+	// FeatureNext lists the beads to look at for the next step.
+	FeatureNext = featurerun.Next
+	// FeatureScopeChange is a bead that joined or left the scope.
+	FeatureScopeChange = featurerun.ScopeChange
+	// FeatureProgressCount counts the beads that are a run's own work.
+	FeatureProgressCount = featurerun.Progress
+)
+
+// FeatureNoteCarried marks a bead that left the scope after its work was
+// done on the branch; it lands with the branch.
+const FeatureNoteCarried = featurerun.NoteCarried
+
+// The run states, mirroring internal/featurerun.
+const (
+	FeatureActive      = featurerun.StateActive
+	FeatureWaiting     = featurerun.StateWaiting
+	FeatureStopped     = featurerun.StateStopped
+	FeatureReadyToLand = featurerun.StateReadyToLand
+	FeatureLanding     = featurerun.StateLanding
+	FeatureLandFailed  = featurerun.StateLandFailed
+	FeatureLanded      = featurerun.StateLanded
+	FeatureAbandoned   = featurerun.StateAbandoned
 )
 
 // FeatureFlowResult is the answer to `feature flow`: the flow as recorded,

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gitlab.com/tanevanwifferen1/singularity/internal/beads"
 )
 
 // State is a run state (section 2.5).
@@ -182,10 +184,13 @@ type Run struct {
 	// claims it could not release. The sweep then claims nothing.
 	Releasing    bool   `json:"releasing,omitempty"`
 	ReleaseError string `json:"release_error,omitempty"`
-	// Progress is as of the last time the scope was computed.
-	Progress  Progress   `json:"progress"`
-	CreatedAt time.Time  `json:"created_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	// Progress is as of the last time the scope was computed, and so are
+	// Counts, the states of the beads of the scope; a run from before M6
+	// has none until then.
+	Progress  Progress           `json:"progress"`
+	Counts    *beads.GraphCounts `json:"counts,omitempty"`
+	CreatedAt time.Time          `json:"created_at"`
+	EndedAt   *time.Time         `json:"ended_at,omitempty"`
 }
 
 // WorkBase is a point that the commits of a flow are counted from.

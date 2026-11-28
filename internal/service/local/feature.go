@@ -61,6 +61,9 @@ type localFeatureService struct {
 	autoLogged sync.Map
 	autoBusy   sync.Map
 	background sync.WaitGroup
+	// shells has the project commands that run now, to kill them when
+	// the daemon stops (feature_shell.go).
+	shells shellGroups
 }
 
 func (s *localFeatureService) lock(beadsDir string) (unlock func()) {
@@ -212,7 +215,7 @@ func (s *localFeatureService) List(ctx context.Context, target service.BeadsTarg
 		out.BeadsDir = run.BeadsDir
 		out.Runs = append(out.Runs, featurerun.ListEntry{
 			ID: run.ID, Project: run.Project, Target: run.Target, State: run.State,
-			Branch: run.Branch, Progress: run.Progress, LiveFlow: s.liveFlow(run),
+			Branch: run.Branch, Progress: run.Progress, Counts: run.Counts, LiveFlow: s.liveFlow(run),
 		})
 	}
 	if len(dirs) != 1 {

@@ -100,7 +100,8 @@ func newBeadsTestView(t *testing.T, w *beadsWorld, repos ...BeadsRepo) *BeadsVie
 }
 
 // drive runs a command and feeds what it produces back into the view,
-// returning the messages the view did not consume itself (BeadsReadyMsg).
+// returning the messages the view did not consume itself (BeadsReadyMsg,
+// and the jumps to the Flows and Agents views).
 func drive(t *testing.T, v *BeadsView, cmd tea.Cmd) []tea.Msg {
 	t.Helper()
 	if cmd == nil {
@@ -115,7 +116,7 @@ func drive(t *testing.T, v *BeadsView, cmd tea.Cmd) []tea.Msg {
 			out = append(out, drive(t, v, c)...)
 		}
 		return out
-	case BeadsReadyMsg:
+	case BeadsReadyMsg, OpenFlowMsg, OpenAgentMsg:
 		return []tea.Msg{msg}
 	default:
 		_, next := v.Update(msg)

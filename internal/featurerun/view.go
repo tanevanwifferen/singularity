@@ -89,6 +89,13 @@ func Derive(r *Run, issues []beads.Issue) (*View, error) {
 	return v, nil
 }
 
+// Apply records what a view says of the run as a whole: its state, its
+// progress and the counts of its beads' states.
+func (r *Run) Apply(v *View) {
+	counts := v.Graph.Counts
+	r.State, r.Progress, r.Counts = v.State, v.Progress, &counts
+}
+
 // settle turns a bead's graph state into its state in the run. A stored
 // state counts before the graph. While the run lives, nothing is ready for
 // it unless it holds the bead.

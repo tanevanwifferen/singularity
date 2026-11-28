@@ -273,6 +273,9 @@ func (s *localFeatureService) landRefusal(ctx context.Context, run *featurerun.R
 	if why := mergedMoved(run); why != "" {
 		return why
 	}
+	if why := hookCommitsRefusal(ctx, run); why != "" {
+		return why
+	}
 	return defaultRefusal(ctx, run)
 }
 

@@ -16,7 +16,8 @@ import (
 // A command that prints one line of 30 MB keeps only a bounded end of it,
 // in memory while it runs and in the record.
 func TestRunShellBoundsOutput(t *testing.T) {
-	res := runShell(context.Background(), t.TempDir(),
+	var shells shellGroups
+	res := shells.run(context.Background(), t.TempDir(),
 		`head -c 30000000 /dev/zero | tr '\0' x; printf 'END\n'; exit 1`, nil, time.Minute)
 	if res.Exit != 1 {
 		t.Fatalf("exit = %d", res.Exit)

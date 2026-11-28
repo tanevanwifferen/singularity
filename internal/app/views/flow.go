@@ -163,6 +163,24 @@ func NewFlowsView(repoPath string) *FlowsView {
 // the ones a flow started from here can run in.
 func (v *FlowsView) SetWorkflowsView(wv *WorkflowsView) { v.workflows = wv }
 
+// SelectFlow selects flow id, for a view that jumps here (the Beads view's
+// feature runs); the next refresh fetches its tree, and puts the list
+// cursor on it when the list did not have it yet. A flow that the filter
+// hides is not selected then: the cursor stays where it is.
+func (v *FlowsView) SelectFlow(id string) {
+	if id == "" || id == v.selectedID {
+		return
+	}
+	v.selectedID, v.focus = id, focusFlowList
+	v.setTreeNodes(nil)
+	v.treeCursor, v.expanded, v.blockScroll = 0, flowBlockNone, 0
+	for i, f := range v.filter.FilteredItems() {
+		if f.ID == id {
+			v.filter.SelectAt(i)
+		}
+	}
+}
+
 // Init loads the flow list and the selected flow's tree. With no services
 // wired there is nothing to wait for, so the view does not claim to be
 // loading either.

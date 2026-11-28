@@ -142,6 +142,9 @@ func fmtLandRepo(name string, r *featurerun.LandRepo) string {
 		switch {
 		case h.Planned:
 			parts = append(parts, fmt.Sprintf("hook `%s` would run", h.Name))
+		case len(h.Moved) > 0:
+			parts = append(parts, fmt.Sprintf("hook `%s` FAILED: it moved HEAD in %d worktree(s) (exit %d)", h.Name,
+				len(h.Moved), h.Exit))
 		case len(h.Changed) > 0:
 			parts = append(parts, fmt.Sprintf("hook `%s` FAILED: it changed %d path(s) (exit %d)", h.Name,
 				len(h.Changed), h.Exit))

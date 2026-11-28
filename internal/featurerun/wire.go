@@ -158,7 +158,10 @@ type ListEntry struct {
 	State    State    `json:"state"`
 	Branch   string   `json:"branch"`
 	Progress Progress `json:"progress"`
-	LiveFlow string   `json:"live_flow"`
+	// Counts are the states of the beads of the scope, as of the last
+	// time it was computed; absent until then.
+	Counts   *beads.GraphCounts `json:"counts,omitempty"`
+	LiveFlow string             `json:"live_flow"`
 }
 
 // ListResult is the answer to `feature list`. Project is the filter, and

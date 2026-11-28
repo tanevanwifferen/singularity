@@ -345,7 +345,10 @@ func TestFeatureList(t *testing.T) {
 	}
 	h.featureJSON(&list, "list", "--project", "x", "--state", "active,ready_to_land")
 	want := map[string]any{"id": "fr1", "project": "proj-x", "target": "px-e1", "state": "active",
-		"branch": exportBranch, "progress": map[string]any{"done": 0.0, "total": 8.0}, "live_flow": ""}
+		"branch": exportBranch, "progress": map[string]any{"done": 0.0, "total": 8.0}, "live_flow": "",
+		// The states of the scope as of the last sync (M6, for the TUI).
+		"counts": map[string]any{"total": 12.0, "ready": 2.0, "waiting": 6.0, "needs_decision": 1.0,
+			"blocked_by_run": 2.0, "closed": 1.0}}
 	if list["project"] != "proj-x" || list["beads_dir"] != h.beadsDir || list["resolved_from"] != "flag" ||
 		!reflect.DeepEqual(list["runs"], []any{want}) {
 		t.Errorf("list = %v", list)

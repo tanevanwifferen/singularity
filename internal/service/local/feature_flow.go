@@ -39,11 +39,16 @@ func flowBeads(ids []string) ([]string, error) {
 }
 
 // working refuses a flow on a run that takes none. update says that the flow
-// is an update flow (it has no beads).
-func working(run *featurerun.Run, update bool) error {
+// is an update flow (it has no beads). A run whose start runs its setup now
+// takes none either: its agents would work without the environment that the
+// setup makes, as abandon and land are refused then too.
+func (s *localFeatureService) working(run *featurerun.Run, update bool) error {
 	switch {
 	case run.State.Terminal(), run.State == featurerun.StateLanding:
 		return conflictf("feature run %s is %s: it takes no flow", run.ID, run.State)
+	case s.setupRunning(run.ID):
+		return conflictf("feature run %s is starting: its setup runs now, and a flow waits until `singl feature "+
+			"start` has answered", run.ID)
 	case run.Releasing:
 		return conflictf("feature run %s is being abandoned: finish that with `singl feature abandon --run %s`",
 			run.ID, run.ID)
@@ -75,7 +80,7 @@ func (s *localFeatureService) Flow(ctx context.Context, target service.BeadsTarg
 	}
 	var out *service.FeatureFlowResult
 	err = s.withRun(target, runID, func(run *featurerun.Run) error {
-		if err := working(run, false); err != nil {
+		if err := s.working(run, false); err != nil {
 			return err
 		}
 		if err := s.busy(run, ""); err != nil {
@@ -171,7 +176,7 @@ func (s *localFeatureService) startRunFlow(ctx context.Context, run *featurerun.
 	}
 	s.markInFlow(ctx, run, index, ids)
 	if view, err = featurerun.Derive(run, issues); err == nil {
-		run.State, run.Progress = view.State, view.Progress
+		run.Apply(view)
 		if err := s.runs.Put(run); err != nil {
 			log.Printf("feature runs: %s: %v", run.ID, err)
 		}
@@ -302,7 +307,7 @@ func (s *localFeatureService) reviveRunFlow(ctx context.Context, f service.Flow,
 	}
 	var out *service.Flow
 	err := s.withRun(service.BeadsTarget{}, f.RunID, func(run *featurerun.Run) error {
-		if err := working(run, len(f.BeadIDs) == 0); err != nil {
+		if err := s.working(run, len(f.BeadIDs) == 0); err != nil {
 			return err
 		}
 		if err := s.busy(run, f.ID); err != nil {
@@ -336,7 +341,7 @@ func (s *localFeatureService) reviveRunFlow(ctx context.Context, f service.Flow,
 		delete(run.FlowResults, f.ID)
 		run.State = featurerun.StateActive
 		if view, err := featurerun.Derive(run, issues); err == nil {
-			run.State, run.Progress = view.State, view.Progress
+			run.Apply(view)
 		}
 		if err := s.runs.Put(run); err != nil {
 			return fmt.Errorf("flow %s goes on, but run %s could not be stored: %w", f.ID, run.ID, err)

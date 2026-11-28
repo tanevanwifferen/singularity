@@ -11,125 +11,18 @@ package local
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"gitlab.com/tanevanwifferen1/singularity/internal/featurerun"
 	"gitlab.com/tanevanwifferen1/singularity/internal/project"
 	"gitlab.com/tanevanwifferen1/singularity/internal/service"
 )
-
-// shellResult is how a command for sh ended.
-type shellResult struct {
-	Exit         int
-	TimedOut     bool
-	DurationSecs float64
-	// Output is the end of the output (tail), on a failure.
-	Output string
-}
-
-func (r shellResult) failed() bool { return r.Exit != 0 || r.TimedOut }
-
-// runShell runs command with sh in dir, with the daemon's environment and
-// env on top, in a process group of its own that is killed at timeout.
-func runShell(ctx context.Context, dir, command string, env []string, timeout time.Duration) shellResult {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
-	// A child that keeps the output open after a kill must not hold the land.
-	cmd.WaitDelay = 5 * time.Second
-	output := &tailWriter{}
-	cmd.Stdout, cmd.Stderr = output, output
-	inGroup(cmd)
-	started := time.Now()
-	err := cmd.Run()
-	out := shellResult{DurationSecs: time.Since(started).Round(10 * time.Millisecond).Seconds(),
-		TimedOut: ctx.Err() == context.DeadlineExceeded}
-	var exit *exec.ExitError
-	switch {
-	case err == nil && !out.TimedOut:
-		return out
-	case errors.As(err, &exit):
-		out.Exit = exit.ExitCode()
-	default:
-		out.Exit = -1
-		if err != nil {
-			_, _ = output.Write([]byte("\n" + err.Error()))
-		}
-	}
-	out.Output = tail(output.String())
-	return out
-}
-
-// The output that a project command keeps: while it runs, the last
-// maxOutputBytes bytes (a command that loops on output must not fill the
-// daemon's memory); in the run's record and in a goal, at most checkTail
-// lines and maxTailBytes bytes.
-const (
-	maxOutputBytes = 64 << 10
-	maxTailBytes   = 16 << 10
-)
-
-// tailWriter keeps the last maxOutputBytes bytes written to it. It holds at
-// most twice that, so that a write costs no more than a copy of what it
-// writes, on average.
-type tailWriter struct {
-	mu  sync.Mutex
-	buf []byte
-}
-
-func (w *tailWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	n := len(p)
-	if len(p) >= maxOutputBytes {
-		w.buf = append(w.buf[:0], p[len(p)-maxOutputBytes:]...)
-		return n, nil
-	}
-	if len(w.buf)+len(p) > 2*maxOutputBytes {
-		w.buf = append(w.buf[:0], w.buf[len(w.buf)-maxOutputBytes:]...)
-	}
-	w.buf = append(w.buf, p...)
-	return n, nil
-}
-
-// String is the last maxOutputBytes bytes written.
-func (w *tailWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.buf) > maxOutputBytes {
-		return string(w.buf[len(w.buf)-maxOutputBytes:])
-	}
-	return string(w.buf)
-}
-
-// tail is the end of s: its last checkTail lines, and of them at most the
-// last maxTailBytes bytes, from the start of a character.
-func tail(s string) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(lines) > checkTail {
-		lines = lines[len(lines)-checkTail:]
-	}
-	s = strings.Join(lines, "\n")
-	if len(s) > maxTailBytes {
-		s = s[len(s)-maxTailBytes:]
-		for len(s) > 0 && !utf8.RuneStart(s[0]) {
-			s = s[1:]
-		}
-		s = "[cut] ..." + s
-	}
-	return s
-}
 
 // exclusive takes the project's lock of the steps that run one at a time,
 // when on; else it takes nothing. Its holder takes no other lock.
@@ -254,6 +147,9 @@ func (s *localFeatureService) runRuntimeCommand(ctx context.Context, id, which s
 // runCommandHeld is runRuntimeCommand for a caller that holds the key of
 // the command in s.commands.
 func (s *localFeatureService) runCommandHeld(ctx context.Context, id, which string) (*featurerun.CommandRun, error) {
+	if s.shells.stopped() {
+		return nil, errDaemonStopping
+	}
 	var run *featurerun.Run
 	var claimed *featurerun.CommandRun
 	err := s.withRun(service.BeadsTarget{}, id, func(locked *featurerun.Run) error {
@@ -288,8 +184,13 @@ func (s *localFeatureService) runCommandHeld(ctx context.Context, id, which stri
 		claimed.Exit, claimed.Error = -1, fmt.Sprintf("the workflow dir %s is not there, so nothing ran", run.WorkflowDir)
 	} else {
 		release := s.exclusive(run.Project, slices.Contains(run.Runtime.Exclusive, which))
-		res := runShell(ctx, run.WorkflowDir, claimed.Command, run.Env(), timeout)
+		res := s.shells.run(ctx, run.WorkflowDir, claimed.Command, run.Env(), timeout)
 		release()
+		if res.Stopped {
+			// The record stays "started": the next daemon ends it as a
+			// command that a stop cut off, and does not run it again.
+			return nil, errDaemonStopping
+		}
 		claimed.Exit, claimed.TimedOut, claimed.DurationSecs, claimed.Output = res.Exit, res.TimedOut,
 			res.DurationSecs, res.Output
 	}

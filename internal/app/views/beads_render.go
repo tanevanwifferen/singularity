@@ -115,7 +115,10 @@ func (v *BeadsView) View() string {
 		s.WriteString("\n" + th.MutedTextStyle.Render(" r to retry") + "\n")
 	case v.showDetail:
 		s.WriteString(v.renderDetail())
+	case v.runs.open:
+		s.WriteString(v.renderRunDetail())
 	default:
+		s.WriteString(v.renderRunsSection())
 		s.WriteString(v.renderList())
 	}
 
@@ -131,6 +134,10 @@ func (v *BeadsView) ShortHelp() string {
 		return "i: set up  r: refresh"
 	case v.showDetail:
 		return "j/k: scroll  esc: back  r: refresh  v: bv"
+	case v.runs.open:
+		return "j/k: scroll  esc: back  a: flow  A: agent  r: refresh"
+	case v.runs.focus:
+		return "j/k: move  enter: run details  a: flow  A: agent  f: filter  r: refresh"
 	}
 	return "j/k: move  enter: details  f: filter  r: refresh  v: bv"
 }
@@ -173,8 +180,11 @@ func (v *BeadsView) renderRow(issue service.BeadsIssue, selected bool) string {
 	row := fmt.Sprintf("%s %-10s P%d  %-11s %-8s %s", mark, beadLine(issue.ID), issue.Priority,
 		beadLine(issue.Status), beadLine(issue.IssueType), beadLine(issue.Title))
 	suffix := ""
+	if tag := issueRunTag(issue); tag != "" {
+		suffix = "  " + tag
+	}
 	if issue.Repo != "" {
-		suffix = "  (" + issue.Repo + ")"
+		suffix += "  (" + issue.Repo + ")"
 	}
 	row = clipRunes(row, max(v.width-len([]rune(suffix))-3, 20)) + suffix
 	if selected {
@@ -189,9 +199,9 @@ func (v *BeadsView) renderList() string {
 		return "\n" + th.MutedTextStyle.Render(fmt.Sprintf(" No %s issues.", v.filter)) + "\n"
 	}
 	var s strings.Builder
-	start, end := calcViewport(v.height, beadsChromeLines, v.cursor, len(v.issues))
+	start, end := calcViewport(v.height, beadsChromeLines+v.runsSectionLines(), v.cursor, len(v.issues))
 	for i := start; i < end; i++ {
-		s.WriteString(v.renderRow(v.issues[i], i == v.cursor) + "\n")
+		s.WriteString(v.renderRow(v.issues[i], i == v.cursor && !v.runs.focus) + "\n")
 	}
 	s.WriteString(th.MutedTextStyle.Render(" ★ = ready to start") + "\n")
 	return s.String()

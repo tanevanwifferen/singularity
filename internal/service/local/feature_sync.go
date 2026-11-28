@@ -196,7 +196,7 @@ func (s *localFeatureService) syncListing(ctx context.Context, run *featurerun.R
 			return nil, nil, mapBeadsErr(err)
 		}
 	}
-	run.State, run.Progress = view.State, view.Progress
+	run.Apply(view)
 	return view, issues, s.runs.Put(run)
 }
 

@@ -6,6 +6,7 @@ package git
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -56,4 +57,24 @@ func PushCommit(ctx context.Context, repo, remote, commit, branch string, timeou
 	defer cancel()
 	_, err := landGit(ctx, repo, "", "push", "--porcelain", remote, commit+":refs/heads/"+branch)
 	return err
+}
+
+// WorktreeHead is what the worktree dir has checked out: the branch (empty
+// when HEAD is detached) and the commit.
+func WorktreeHead(ctx context.Context, dir string) (branch, commit string, err error) {
+	commit, err = landGit(ctx, dir, "", "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", "", err
+	}
+	return SymbolicHead(ctx, dir), commit, nil
+}
+
+// CommitsBetween are the commits that to has and from has not, newest
+// first, at most limit of them.
+func CommitsBetween(ctx context.Context, repo, from, to string, limit int) ([]string, error) {
+	out, err := landGit(ctx, repo, "", "rev-list", "--max-count="+strconv.Itoa(limit), to, "^"+from)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(out), nil
 }

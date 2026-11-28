@@ -32,12 +32,24 @@ type runSweeper interface {
 	SweepFeatureRuns(ctx context.Context)
 }
 
+// commandStopper kills the project commands of feature runs (setup,
+// teardown, hooks, check) that run now, and starts none after.
+type commandStopper interface {
+	StopCommands()
+}
+
 // startRunSweeper sweeps the feature runs now and then on a timer. stop ends
-// the loop and waits a short time for a sweep that is running.
+// the loop, kills the project commands of feature runs that run now (a
+// command of a daemon that is gone must not run on: the next daemon does
+// not know it), and waits a short time for a sweep that is running.
 func startRunSweeper(services *service.Services) (stop func()) {
+	stopCommands := func() {}
+	if stopper, ok := services.Feature.(commandStopper); ok {
+		stopCommands = stopper.StopCommands
+	}
 	sweeper, ok := services.Feature.(runSweeper)
 	if !ok {
-		return func() {}
+		return stopCommands
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -56,6 +68,7 @@ func startRunSweeper(services *service.Services) (stop func()) {
 	}()
 	return func() {
 		cancel()
+		stopCommands()
 		select {
 		case <-done:
 		case <-time.After(time.Second):

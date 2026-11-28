@@ -66,7 +66,15 @@ func (s *localFeatureService) Start(ctx context.Context, target service.BeadsTar
 	// The setup runs with no lock held: it may take minutes, and wait for
 	// another run's exclusive step.
 	ctx = context.WithoutCancel(ctx)
-	if c, err := s.runCommandHeld(ctx, run.ID, cmdSetup); err != nil || c.Failed() {
+	c, err := s.runCommandHeld(ctx, run.ID, cmdSetup)
+	if errors.Is(err, errDaemonStopping) {
+		// No teardown and no undo while the daemon stops: the next daemon
+		// ends the setup as cut off, and the run waits for an abandon.
+		return nil, fmt.Errorf("the daemon stopped during the setup of feature run %s, and killed it; the run "+
+			"is kept and takes no work: end it with `singl feature abandon --run %s` once the daemon runs "+
+			"again (that runs the teardown)", run.ID, run.ID)
+	}
+	if err != nil || c.Failed() {
 		cause := err
 		if cause == nil {
 			cause = conflictf("feature run %s did not start, as %s", run.ID, commandFailure(cmdSetup, c))
@@ -181,7 +189,7 @@ func (s *localFeatureService) startLocked(ctx context.Context, target service.Be
 	}
 	view, err := featurerun.Derive(run, issues)
 	if err == nil {
-		run.State, run.Progress = view.State, view.Progress
+		run.Apply(view)
 		err = s.runs.Put(run)
 	}
 	if err != nil {

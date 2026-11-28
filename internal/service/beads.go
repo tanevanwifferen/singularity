@@ -47,6 +47,8 @@ type (
 	BeadsGraphBead = beads.GraphBead
 	// BeadsGraphOptions narrows what a graph shows.
 	BeadsGraphOptions = beads.GraphOptions
+	// BeadsGraphCounts counts the beads of a graph by state.
+	BeadsGraphCounts = beads.GraphCounts
 )
 
 // BeadsState and tool values mirroring internal/beads.
@@ -58,6 +60,31 @@ const (
 	BeadsToolBd = beads.ToolBd
 	BeadsToolBv = beads.ToolBv
 )
+
+// The states of a bead in a graph, mirroring internal/beads; the last four
+// only a feature run gives.
+const (
+	BeadsGraphClosed        = beads.GraphClosed
+	BeadsGraphWaiting       = beads.GraphWaiting
+	BeadsGraphReady         = beads.GraphReady
+	BeadsGraphNeedsDecision = beads.GraphNeedsDecision
+	BeadsGraphBlockedByRun  = beads.GraphBlockedByRun
+	BeadsGraphHeld          = beads.GraphHeld
+	BeadsGraphInFlow        = beads.GraphInFlow
+	BeadsGraphDoneOnBranch  = beads.GraphDoneOnBranch
+	BeadsGraphFailed        = beads.GraphFailed
+	BeadsGraphLanded        = beads.GraphLanded
+)
+
+// BeadsRunTag is the feature run that holds an issue and the state it
+// wrote on the issue (its singl.state metadata), or "" and "".
+func BeadsRunTag(issue *BeadsIssue) (run, state string) {
+	run = beads.RunHolding(issue)
+	if run == "" {
+		return "", ""
+	}
+	return run, issue.Metadata.String(beads.MetaState)
+}
 
 // PlanBeadsInstall says how bd or bv would be installed on THIS host.
 // Installing runs on the client, which has the user's terminal, so this is
